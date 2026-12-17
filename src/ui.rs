@@ -2,8 +2,8 @@ use crate::config::{downloads_dir, set_startup, AppConfig};
 use crate::desktop::{enumerate_monitors, MonitorRect};
 use crate::ffmpeg::{self, CompressEvent, VideoStats};
 use crate::online::{
-    download_video, ensure_online_thumb_async, fetch_curated_store, fetch_motionbgs,
-    get_online_thumb_path, OnlineWallpaper,
+    download_video, ensure_online_thumb_async, fetch_curated_store, fetch_motionbgs_page,
+    get_online_thumb_path, load_embedded_store, OnlineWallpaper,
 };
 use crate::updater::{self, UpdateInfo, CURRENT_VERSION};
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
@@ -47,7 +47,7 @@ enum LibFilter {
 }
 
 enum OnlineEvent {
-    SearchDone(Result<Vec<OnlineWallpaper>, String>),
+    SearchDone(Result<Vec<OnlineWallpaper>, String>, bool),
     DownloadDone(Result<String, String>, bool),
 }
 
@@ -144,6 +144,10 @@ struct LiveWallApp {
     direct_url: String,
     online_items: Vec<OnlineWallpaper>,
     online_busy: bool,
+    online_is_store: bool,
+    store_cat_filter: String,
+    online_page: u32,
+    downloading_id: Option<String>,
     online_rx: Option<Receiver<OnlineEvent>>,
     pending_compress_prompt: Option<(String, VideoStats)>,
     compress_state: Option<CompressProgressState>,
@@ -183,6 +187,10 @@ impl LiveWallApp {
             direct_url: String::new(),
             online_items: Vec::new(),
             online_busy: false,
+            online_is_store: false,
+            store_cat_filter: "All".to_string(),
+            online_page: 1,
+            downloading_id: None,
             online_rx: None,
             pending_compress_prompt: None,
             compress_state: None,
@@ -284,17 +292,22 @@ impl LiveWallApp {
     }
 
     fn start_curated_store(&mut self) {
+        self.online_is_store = true;
+        self.store_cat_filter = "All".to_string();
+        self.online_items = load_embedded_store();
+        self.status_note = format!("My Repo Store ({} wallpapers)", self.online_items.len());
         let (tx, rx) = mpsc::channel();
         self.online_rx = Some(rx);
-        self.online_busy = true;
-        self.status_note = "Loading My Repo Store...".to_string();
+        self.online_busy = false;
         std::thread::spawn(move || {
             let res = fetch_curated_store();
-            let _ = tx.send(OnlineEvent::SearchDone(res));
+            let _ = tx.send(OnlineEvent::SearchDone(res, false));
         });
     }
 
     fn start_online_search(&mut self) {
+        self.online_is_store = false;
+        self.online_page = 1;
         let q = self.search_query.clone();
         let (tx, rx) = mpsc::channel();
         self.online_rx = Some(rx);
@@ -305,8 +318,22 @@ impl LiveWallApp {
             format!("Searching '{q}'...")
         };
         std::thread::spawn(move || {
-            let res = fetch_motionbgs(&q);
-            let _ = tx.send(OnlineEvent::SearchDone(res));
+            let res = fetch_motionbgs_page(&q, 1);
+            let _ = tx.send(OnlineEvent::SearchDone(res, false));
+        });
+    }
+
+    fn start_online_load_more(&mut self) {
+        self.online_page += 1;
+        let page = self.online_page;
+        let q = self.search_query.clone();
+        let (tx, rx) = mpsc::channel();
+        self.online_rx = Some(rx);
+        self.online_busy = true;
+        self.status_note = format!("Loading page {page}...");
+        std::thread::spawn(move || {
+            let res = fetch_motionbgs_page(&q, page);
+            let _ = tx.send(OnlineEvent::SearchDone(res, true));
         });
     }
 
@@ -314,6 +341,7 @@ impl LiveWallApp {
         let (tx, rx) = mpsc::channel();
         self.online_rx = Some(rx);
         self.online_busy = true;
+        self.downloading_id = Some(title.clone());
         self.status_note = format!("Downloading '{title}'...");
         std::thread::spawn(move || {
             let res = download_video(&url, &title).map(|p| p.to_string_lossy().into_owned());
@@ -426,16 +454,24 @@ impl eframe::App for LiveWallApp {
         }
 
         // Poll online events
+        if self.online_busy || self.update_busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
         if let Some(ref rx) = self.online_rx {
             if let Ok(ev) = rx.try_recv() {
                 self.online_busy = false;
+                self.downloading_id = None;
                 self.online_rx = None;
                 match ev {
-                    OnlineEvent::SearchDone(Ok(items)) => {
-                        self.status_note = format!("Found {} wallpaper(s)", items.len());
-                        self.online_items = items;
+                    OnlineEvent::SearchDone(Ok(items), append) => {
+                        if append {
+                            self.online_items.extend(items);
+                        } else {
+                            self.online_items = items;
+                        }
+                        self.status_note = format!("Loaded {} wallpaper(s)", self.online_items.len());
                     }
-                    OnlineEvent::SearchDone(Err(e)) => self.status_note = e,
+                    OnlineEvent::SearchDone(Err(e), _) => self.status_note = e,
                     OnlineEvent::DownloadDone(Ok(path), apply_after) => {
                         if apply_after {
                             self.apply_wallpaper(path);
@@ -990,20 +1026,62 @@ impl LiveWallApp {
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.online_busy, egui::Button::new(RichText::new("Trending").color(Color32::WHITE)).fill(pal.accent).rounding(14.0)).clicked() {
+                    let tr_active = !self.online_is_store && self.search_query.is_empty();
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Trending").color(if tr_active { Color32::WHITE } else { pal.text }))
+                                .fill(if tr_active { pal.accent } else { pal.pill_bg })
+                                .rounding(14.0),
+                        )
+                        .clicked()
+                    {
                         self.search_query.clear();
                         self.start_online_search();
                     }
-                    if ui.add_enabled(!self.online_busy, egui::Button::new("My Repo Store (66)").fill(pal.pill_bg).rounding(14.0)).clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("My Repo Store (59)").color(if self.online_is_store { Color32::WHITE } else { pal.text }))
+                                .fill(if self.online_is_store { pal.accent } else { pal.pill_bg })
+                                .rounding(14.0),
+                        )
+                        .clicked()
+                    {
                         self.start_curated_store();
                     }
                     for (lbl, q) in [("Anime", "anime"), ("Cyberpunk", "cyberpunk"), ("Gaming", "gaming"), ("Space", "space"), ("Nature", "nature")] {
-                        if ui.add_enabled(!self.online_busy, egui::Button::new(lbl).fill(pal.pill_bg).rounding(14.0)).clicked() {
+                        let active = !self.online_is_store && self.search_query == q;
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(lbl).color(if active { Color32::WHITE } else { pal.text }))
+                                    .fill(if active { pal.accent } else { pal.pill_bg })
+                                    .rounding(14.0),
+                            )
+                            .clicked()
+                        {
                             self.search_query = q.to_string();
                             self.start_online_search();
                         }
                     }
                 });
+                if self.online_is_store {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Category:").size(11.5).color(pal.subtext));
+                        for cat in ["All", "Cars", "Characters", "Abstract", "Misc"] {
+                            let active = self.store_cat_filter == cat;
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(cat).size(11.5).color(if active { Color32::WHITE } else { pal.text }))
+                                        .fill(if active { pal.accent } else { pal.pill_bg })
+                                        .rounding(12.0),
+                                )
+                                .clicked()
+                            {
+                                self.store_cat_filter = cat.to_string();
+                            }
+                        }
+                    });
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.search_query).desired_width(280.0).hint_text("Search MotionBGs..."));
@@ -1020,18 +1098,59 @@ impl LiveWallApp {
             });
 
         ui.add_space(10.0);
-        if self.online_busy {
-            ui.label(RichText::new("Loading wallpapers...").color(pal.subtext));
+        if self.online_busy && self.online_items.is_empty() {
+            // Website-style pulsing skeleton loading grid (3x2)
+            let pulse = ((ctx.input(|i| i.time) * 3.0).sin() * 0.5 + 0.5) as f32;
+            let skel_col = Color32::from_rgb(
+                (30.0 + pulse * 14.0) as u8,
+                (34.0 + pulse * 14.0) as u8,
+                (44.0 + pulse * 16.0) as u8,
+            );
+            for _ in 0..2 {
+                ui.columns(3, |cols| {
+                    for c in 0..3 {
+                        egui::Frame::none()
+                            .fill(pal.card_bg)
+                            .stroke(Stroke::new(1.0, pal.border))
+                            .rounding(12.0)
+                            .inner_margin(8.0)
+                            .show(&mut cols[c], |ui| {
+                                let w = ui.available_width();
+                                let h = (w * 9.0 / 16.0).max(90.0);
+                                let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::hover());
+                                ui.painter().rect_filled(r, 8.0, skel_col);
+                                ui.add_space(8.0);
+                                let (t, _) = ui.allocate_exact_size(Vec2::new(w * 0.7, 14.0), egui::Sense::hover());
+                                ui.painter().rect_filled(t, 4.0, skel_col);
+                                ui.add_space(8.0);
+                                let (b, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), egui::Sense::hover());
+                                ui.painter().rect_filled(b, 8.0, skel_col);
+                            });
+                    }
+                });
+                ui.add_space(10.0);
+            }
             return;
         }
 
-        let items_clone = self.online_items.clone();
+        let items_clone: Vec<OnlineWallpaper> = self
+            .online_items
+            .iter()
+            .filter(|item| {
+                !self.online_is_store
+                    || self.store_cat_filter == "All"
+                    || item.category.eq_ignore_ascii_case(&self.store_cat_filter)
+            })
+            .cloned()
+            .collect();
         let mut dl_req: Option<(String, String, bool)> = None;
+        let mut load_more = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for chunk in items_clone.chunks(3) {
                 ui.columns(3, |cols| {
                     for (i, item) in chunk.iter().enumerate() {
                         let tex = self.get_or_load_online_thumb(ctx, &item.id, &item.thumb_url, &item.mp4_url);
+                        let is_dl = self.downloading_id.as_deref() == Some(item.id.as_str());
                         let short_title: String = if item.title.chars().count() > 26 {
                             format!("{}...", item.title.chars().take(23).collect::<String>())
                         } else {
@@ -1039,7 +1158,7 @@ impl LiveWallApp {
                         };
                         egui::Frame::none()
                             .fill(pal.card_bg)
-                            .stroke(Stroke::new(1.0, pal.border))
+                            .stroke(Stroke::new(1.0, if is_dl { pal.accent } else { pal.border }))
                             .rounding(12.0)
                             .inner_margin(8.0)
                             .show(&mut cols[i], |ui| {
@@ -1055,21 +1174,45 @@ impl LiveWallApp {
                                 ui.label(RichText::new(short_title).size(13.0).strong().color(pal.text));
                                 ui.label(RichText::new(&item.category).size(10.5).color(pal.accent));
                                 ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    let hw = ((w - 6.0) / 2.0).max(60.0);
-                                    if ui.add(egui::Button::new("Download").fill(pal.pill_bg).min_size(Vec2::new(hw, 28.0)).rounding(10.0)).clicked() {
-                                        dl_req = Some((item.mp4_url.clone(), item.id.clone(), false));
-                                    }
-                                    if ui.add(egui::Button::new(RichText::new("Apply").color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(hw, 28.0)).rounding(10.0)).clicked() {
-                                        dl_req = Some((item.mp4_url.clone(), item.id.clone(), true));
-                                    }
-                                });
+                                if is_dl {
+                                    ui.label(RichText::new("Downloading...").size(12.0).strong().color(pal.accent));
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        let hw = ((w - 6.0) / 2.0).max(60.0);
+                                        if ui.add_enabled(!self.online_busy, egui::Button::new("Download").fill(pal.pill_bg).min_size(Vec2::new(hw, 28.0)).rounding(10.0)).clicked() {
+                                            dl_req = Some((item.mp4_url.clone(), item.id.clone(), false));
+                                        }
+                                        if ui.add_enabled(!self.online_busy, egui::Button::new(RichText::new("Apply").color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(hw, 28.0)).rounding(10.0)).clicked() {
+                                            dl_req = Some((item.mp4_url.clone(), item.id.clone(), true));
+                                        }
+                                    });
+                                }
                             });
                     }
                 });
                 ui.add_space(10.0);
             }
+            if !self.online_is_store && !items_clone.is_empty() {
+                ui.vertical_centered(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.online_busy,
+                            egui::Button::new(if self.online_busy { "Loading..." } else { "Load More Wallpapers" })
+                                .fill(pal.pill_bg)
+                                .min_size(Vec2::new(200.0, 32.0))
+                                .rounding(14.0),
+                        )
+                        .clicked()
+                    {
+                        load_more = true;
+                    }
+                });
+                ui.add_space(10.0);
+            }
         });
+        if load_more {
+            self.start_online_load_more();
+        }
         if let Some((u, id, apply)) = dl_req {
             self.start_online_download(u, id, apply);
         }

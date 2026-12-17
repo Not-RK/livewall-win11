@@ -9,8 +9,6 @@ use std::time::Duration;
 
 const CDN_STORE_URL: &str =
     "https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/store/store.json";
-const GH_RAW_STORE_URL: &str =
-    "https://github.com/Not-RK/livewall-win11/raw/main/store/store.json";
 const EMBEDDED_STORE_JSON: &str = include_str!("../store/store.json");
 
 static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -37,25 +35,32 @@ pub struct OnlineWallpaper {
     pub mp4_url: String,
 }
 
+pub fn load_embedded_store() -> Vec<OnlineWallpaper> {
+    serde_json::from_str::<Vec<OnlineWallpaper>>(EMBEDDED_STORE_JSON).unwrap_or_default()
+}
+
 pub fn fetch_curated_store() -> Result<Vec<OnlineWallpaper>, String> {
-    for url in [CDN_STORE_URL, GH_RAW_STORE_URL] {
-        if let Ok(resp) = agent().get(url).call() {
-            if let Ok(items) = resp.into_json::<Vec<OnlineWallpaper>>() {
-                return Ok(items);
-            }
+    if let Ok(resp) = agent().get(CDN_STORE_URL).call() {
+        if let Ok(items) = resp.into_json::<Vec<OnlineWallpaper>>() {
+            return Ok(items);
         }
     }
-    serde_json::from_str::<Vec<OnlineWallpaper>>(EMBEDDED_STORE_JSON)
-        .map_err(|e| format!("Store fallback error: {e}"))
+    Ok(load_embedded_store())
 }
 
 /// Fetches live wallpapers with real preview thumbnails and 1080p MP4 links from MotionBGs.
-pub fn fetch_motionbgs(query: &str) -> Result<Vec<OnlineWallpaper>, String> {
+pub fn fetch_motionbgs_page(query: &str, page: u32) -> Result<Vec<OnlineWallpaper>, String> {
     let q = query.trim();
     let url = if q.is_empty() {
-        "https://motionbgs.com/".to_string()
-    } else {
+        if page <= 1 {
+            "https://motionbgs.com/".to_string()
+        } else {
+            format!("https://motionbgs.com/page/{page}/")
+        }
+    } else if page <= 1 {
         format!("https://motionbgs.com/search?q={}", q.replace(' ', "+"))
+    } else {
+        format!("https://motionbgs.com/search?q={}&page={page}", q.replace(' ', "+"))
     };
 
     let html = agent()
@@ -157,10 +162,20 @@ pub fn download_video(url: &str, name_hint: &str) -> Result<PathBuf, String> {
     };
     let dest = downloads_dir().join(filename);
 
-    let resp = agent()
-        .get(url)
-        .call()
-        .map_err(|e| format!("Download failed: {e}"))?;
+    let resp = match agent().get(url).call() {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(rest) = url.strip_prefix("https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/") {
+                let fallback = format!("https://github.com/Not-RK/livewall-win11/raw/main/{rest}");
+                agent()
+                    .get(&fallback)
+                    .call()
+                    .map_err(|e2| format!("Download failed: {e2}"))?
+            } else {
+                return Err(format!("Download failed: {e}"));
+            }
+        }
+    };
 
     let mut reader = resp.into_reader();
     let mut file = File::create(&dest).map_err(|e| format!("File create failed: {e}"))?;
