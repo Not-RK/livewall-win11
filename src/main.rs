@@ -12,7 +12,8 @@ use ffmpeg::WM_CACHE_READY;
 use media::NativeMediaPlayer;
 use panel::{
     create_quick_panel, sync_panel_state, toggle_panel, IDC_BTN_CLEAR_CACHE, IDC_BTN_PLAY_PAUSE,
-    IDC_BTN_SELECT, IDC_CHK_BAT, IDC_CHK_FS, IDC_CHK_STARTUP, IDC_RECENT_BASE, WM_PANEL_CMD,
+    IDC_BTN_SELECT, IDC_CHK_BAT, IDC_CHK_DOWNSCALE, IDC_CHK_FS, IDC_CHK_STARTUP, WM_PANEL_APPLY_IDX,
+    WM_PANEL_CMD,
 };
 use std::cell::RefCell;
 use windows::core::{w, PCWSTR};
@@ -40,6 +41,7 @@ const IDM_AUTOPAUSE_BAT: usize = 1004;
 const IDM_STARTUP: usize = 1005;
 const IDM_CLEAR_CACHE: usize = 1006;
 const IDM_EXIT: usize = 1007;
+const IDM_TOGGLE_DOWNSCALE: usize = 1008;
 
 struct AppState {
     config: AppConfig,
@@ -216,20 +218,22 @@ unsafe extern "system" fn tray_wnd_proc(
                 IDC_BTN_PLAY_PAUSE => handle_menu_command(hwnd, IDM_PLAY_PAUSE),
                 IDC_CHK_FS => handle_menu_command(hwnd, IDM_AUTOPAUSE_FS),
                 IDC_CHK_BAT => handle_menu_command(hwnd, IDM_AUTOPAUSE_BAT),
+                IDC_CHK_DOWNSCALE => handle_menu_command(hwnd, IDM_TOGGLE_DOWNSCALE),
                 IDC_CHK_STARTUP => handle_menu_command(hwnd, IDM_STARTUP),
                 IDC_BTN_CLEAR_CACHE => handle_menu_command(hwnd, IDM_CLEAR_CACHE),
-                idx if (IDC_RECENT_BASE..IDC_RECENT_BASE + 5).contains(&idx) => {
-                    let slot = idx - IDC_RECENT_BASE;
-                    let picked = STATE.with(|s| {
-                        s.borrow()
-                            .as_ref()
-                            .and_then(|st| st.config.recent_wallpapers.get(slot).cloned())
-                    });
-                    if let Some(path) = picked {
-                        apply_wallpaper_path(hwnd, path);
-                    }
-                }
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_PANEL_APPLY_IDX => {
+            let slot = wparam.0;
+            let picked = STATE.with(|s| {
+                s.borrow()
+                    .as_ref()
+                    .and_then(|st| st.config.recent_wallpapers.get(slot).cloned())
+            });
+            if let Some(path) = picked {
+                apply_wallpaper_path(hwnd, path);
             }
             LRESULT(0)
         }
@@ -365,6 +369,15 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                 if let Some(ref mut st) = *s.borrow_mut() {
                     st.config.start_with_windows = !st.config.start_with_windows;
                     set_startup(st.config.start_with_windows);
+                    st.config.save();
+                    sync_panel_state(st.panel_hwnd, &st.config);
+                }
+            });
+        }
+        IDM_TOGGLE_DOWNSCALE => {
+            STATE.with(|s| {
+                if let Some(ref mut st) = *s.borrow_mut() {
+                    st.config.smart_downscale = !st.config.smart_downscale;
                     st.config.save();
                     sync_panel_state(st.panel_hwnd, &st.config);
                 }

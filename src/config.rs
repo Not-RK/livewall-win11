@@ -71,7 +71,7 @@ impl AppConfig {
     pub fn add_recent(&mut self, path: &str) {
         self.recent_wallpapers.retain(|p| p != path);
         self.recent_wallpapers.insert(0, path.to_string());
-        self.recent_wallpapers.truncate(5);
+        self.recent_wallpapers.truncate(20);
     }
 }
 
