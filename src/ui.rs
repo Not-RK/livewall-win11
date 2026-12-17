@@ -38,7 +38,7 @@ enum DockTab {
 
 enum OnlineEvent {
     SearchDone(Result<Vec<OnlineWallpaper>, String>),
-    DownloadDone(Result<String, String>),
+    DownloadDone(Result<String, String>, bool),
 }
 
 fn notify_daemon(msg: u32, wparam: usize) {
@@ -214,14 +214,14 @@ impl LiveWallApp {
         });
     }
 
-    fn start_online_download(&mut self, url: String, title: String) {
+    fn start_online_download(&mut self, url: String, title: String, apply_after: bool) {
         let (tx, rx) = mpsc::channel();
         self.online_rx = Some(rx);
         self.online_busy = true;
         self.status_note = format!("Downloading '{title}'...");
         std::thread::spawn(move || {
             let res = download_video(&url, &title).map(|p| p.to_string_lossy().into_owned());
-            let _ = tx.send(OnlineEvent::DownloadDone(res));
+            let _ = tx.send(OnlineEvent::DownloadDone(res, apply_after));
         });
     }
 
@@ -261,16 +261,21 @@ impl LiveWallApp {
         }
         let thumb_file = get_online_thumb_path(id);
         if thumb_file.exists() {
-            if let Ok(img) = image::open(&thumb_file) {
-                let rgb = img.to_rgb8();
-                let size = [rgb.width() as usize, rgb.height() as usize];
-                let color_img = ColorImage::from_rgb(size, rgb.as_raw());
-                let tex = ctx.load_texture(&key, color_img, egui::TextureOptions::LINEAR);
-                self.thumbs.insert(key, Some(tex.clone()));
-                return Some(tex);
+            if let Ok(reader) = image::ImageReader::open(&thumb_file) {
+                if let Ok(guessed) = reader.with_guessed_format() {
+                    if let Ok(img) = guessed.decode() {
+                        let rgb = img.to_rgb8();
+                        let size = [rgb.width() as usize, rgb.height() as usize];
+                        let color_img = ColorImage::from_rgb(size, rgb.as_raw());
+                        let tex = ctx.load_texture(&key, color_img, egui::TextureOptions::LINEAR);
+                        self.thumbs.insert(key, Some(tex.clone()));
+                        return Some(tex);
+                    }
+                }
             }
         } else {
             ensure_online_thumb_async(id.to_string(), thumb_url.to_string());
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         None
     }
@@ -288,11 +293,22 @@ impl eframe::App for LiveWallApp {
                         self.online_items = items;
                     }
                     OnlineEvent::SearchDone(Err(e)) => self.status_note = e,
-                    OnlineEvent::DownloadDone(Ok(path)) => {
-                        self.apply_wallpaper(path);
-                        self.tab = DockTab::Library;
+                    OnlineEvent::DownloadDone(Ok(path), apply_after) => {
+                        if apply_after {
+                            self.apply_wallpaper(path);
+                            self.tab = DockTab::Library;
+                        } else {
+                            self.config.add_recent(&path);
+                            ffmpeg::ensure_thumbnail_async(path.clone());
+                            self.config.save();
+                            let name = Path::new(&path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or(path);
+                            self.status_note = format!("Saved to Downloaded: {name}");
+                        }
                     }
-                    OnlineEvent::DownloadDone(Err(e)) => self.status_note = e,
+                    OnlineEvent::DownloadDone(Err(e), _) => self.status_note = e,
                 }
             }
         }
@@ -863,7 +879,7 @@ impl LiveWallApp {
                         .clicked()
                     {
                         let u = self.direct_url.trim().to_string();
-                        self.start_online_download(u, "custom_url".to_string());
+                        self.start_online_download(u, "custom_url".to_string(), true);
                     }
                 });
             });
@@ -875,7 +891,7 @@ impl LiveWallApp {
         }
 
         let items_clone = self.online_items.clone();
-        let mut dl_req: Option<(String, String)> = None;
+        let mut dl_req: Option<(String, String, bool)> = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for item in &items_clone {
                 let tex = self.get_or_load_online_thumb(ctx, &item.id, &item.thumb_url);
@@ -902,7 +918,14 @@ impl LiveWallApp {
                                     .add(egui::Button::new("Download & Apply").fill(accent).min_size(Vec2::new(130.0, 32.0)).rounding(8.0))
                                     .clicked()
                                 {
-                                    dl_req = Some((item.mp4_url.clone(), item.id.clone()));
+                                    dl_req = Some((item.mp4_url.clone(), item.id.clone(), true));
+                                }
+                                ui.add_space(6.0);
+                                if ui
+                                    .add(egui::Button::new("Download").min_size(Vec2::new(90.0, 32.0)).rounding(8.0))
+                                    .clicked()
+                                {
+                                    dl_req = Some((item.mp4_url.clone(), item.id.clone(), false));
                                 }
                             });
                         });
@@ -910,8 +933,8 @@ impl LiveWallApp {
                 ui.add_space(6.0);
             }
         });
-        if let Some((u, id)) = dl_req {
-            self.start_online_download(u, id);
+        if let Some((u, id, apply)) = dl_req {
+            self.start_online_download(u, id, apply);
         }
     }
 

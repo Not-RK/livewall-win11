@@ -99,7 +99,7 @@ pub fn get_online_thumb_path(id: &str) -> PathBuf {
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .take(48)
         .collect();
-    thumbs_dir().join(format!("online_{safe}.img"))
+    thumbs_dir().join(format!("online_{safe}.jpg"))
 }
 
 pub fn ensure_online_thumb_async(id: String, thumb_url: String) {
