@@ -1,6 +1,6 @@
 use crate::config::{set_startup, AppConfig};
 use crate::desktop::{enumerate_monitors, MonitorRect};
-use crate::ffmpeg;
+use crate::ffmpeg::{self, CompressEvent};
 use crate::online::{
     download_video, ensure_online_thumb_async, fetch_curated_store, fetch_motionbgs,
     get_online_thumb_path, OnlineWallpaper,
@@ -8,7 +8,9 @@ use crate::online::{
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
@@ -62,6 +64,13 @@ pub fn run_ui() {
     );
 }
 
+struct CompressProgressState {
+    orig_path: String,
+    progress: f32,
+    rx: Receiver<CompressEvent>,
+    cancel: Arc<AtomicBool>,
+}
+
 struct LiveWallApp {
     config: AppConfig,
     monitors: Vec<MonitorRect>,
@@ -73,6 +82,8 @@ struct LiveWallApp {
     online_items: Vec<OnlineWallpaper>,
     online_busy: bool,
     online_rx: Option<Receiver<OnlineEvent>>,
+    pending_compress_prompt: Option<(String, u32)>,
+    compress_state: Option<CompressProgressState>,
     status_note: String,
 }
 
@@ -110,11 +121,27 @@ impl LiveWallApp {
             online_items: Vec::new(),
             online_busy: false,
             online_rx: None,
+            pending_compress_prompt: None,
+            compress_state: None,
             status_note: "1080p · iGPU Accelerated".to_string(),
         }
     }
 
     fn apply_wallpaper(&mut self, path: String) {
+        if ffmpeg::get_cached_path(&path).exists() {
+            self.commit_apply_wallpaper(path);
+            return;
+        }
+        if let Some(h) = ffmpeg::probe_video_height(&path) {
+            if h > 1080 {
+                self.pending_compress_prompt = Some((path, h));
+                return;
+            }
+        }
+        self.commit_apply_wallpaper(path);
+    }
+
+    fn commit_apply_wallpaper(&mut self, path: String) {
         self.config.active_shader = None;
         if self.config.per_monitor {
             if let Some(mon) = self.monitors.get(self.selected_monitor) {
@@ -134,6 +161,19 @@ impl LiveWallApp {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or(path);
         self.status_note = format!("Active: {name}");
+    }
+
+    fn start_compression(&mut self, path: String) {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        ffmpeg::compress_video_with_progress(path.clone(), tx, cancel.clone());
+        self.compress_state = Some(CompressProgressState {
+            orig_path: path,
+            progress: 0.0,
+            rx,
+            cancel,
+        });
+        self.status_note = "Compressing video for your screen...".to_string();
     }
 
     fn apply_shader(&mut self, name: &str) {
@@ -258,6 +298,150 @@ impl eframe::App for LiveWallApp {
         let card_bg = Color32::from_rgb(22, 25, 34);
         let border_col = Color32::from_rgb(42, 47, 60);
         let accent = Color32::from_rgb(59, 130, 246);
+
+        // Poll active FFmpeg compression progress
+        let mut finished_path: Option<Result<String, String>> = None;
+        if let Some(ref mut cs) = self.compress_state {
+            while let Ok(ev) = cs.rx.try_recv() {
+                match ev {
+                    CompressEvent::Progress(p) => cs.progress = p,
+                    CompressEvent::Done(res) => finished_path = Some(res),
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+        if let Some(res) = finished_path {
+            let orig = self.compress_state.take().map(|c| c.orig_path);
+            match res {
+                Ok(_) => {
+                    if let Some(p) = orig {
+                        self.commit_apply_wallpaper(p);
+                    }
+                }
+                Err(e) => {
+                    self.status_note = e;
+                }
+            }
+        }
+
+        // Confirmation Modal before compressing >1080p video
+        if let Some((path, height)) = self.pending_compress_prompt.clone() {
+            let mut action: Option<u8> = None;
+            egui::Window::new("Optimize Video for Screen Size?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .frame(
+                    egui::Frame::window(&ctx.style())
+                        .fill(Color32::from_rgb(24, 28, 38))
+                        .stroke(Stroke::new(1.0, accent))
+                        .rounding(14.0)
+                        .inner_margin(18.0),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(420.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "This video is {height}p (larger than 1080p). Compressing it to your screen size saves RAM & iGPU power."
+                        ))
+                        .size(13.0)
+                        .color(Color32::from_rgb(229, 231, 235)),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Note: Video compression takes some time. Wallpaper will apply once compression finishes.")
+                            .size(12.0)
+                            .color(Color32::from_rgb(156, 163, 175)),
+                    );
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Yes, Compress & Apply").color(Color32::WHITE).strong())
+                                    .fill(accent)
+                                    .min_size(Vec2::new(160.0, 32.0))
+                                    .rounding(8.0),
+                            )
+                            .clicked()
+                        {
+                            action = Some(1);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("No, Apply Original")
+                                    .min_size(Vec2::new(135.0, 32.0))
+                                    .rounding(8.0),
+                            )
+                            .clicked()
+                        {
+                            action = Some(2);
+                        }
+                        if ui
+                            .add(egui::Button::new("Cancel").min_size(Vec2::new(80.0, 32.0)).rounding(8.0))
+                            .clicked()
+                        {
+                            action = Some(3);
+                        }
+                    });
+                });
+
+            match action {
+                Some(1) => {
+                    self.pending_compress_prompt = None;
+                    self.start_compression(path);
+                }
+                Some(2) => {
+                    self.pending_compress_prompt = None;
+                    self.commit_apply_wallpaper(path);
+                }
+                Some(3) => {
+                    self.pending_compress_prompt = None;
+                }
+                _ => {}
+            }
+        }
+
+        // Sleek Progress Bar Modal during compression
+        if let Some(ref cs) = self.compress_state {
+            let mut do_cancel = false;
+            egui::Window::new("Compressing Video...")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .frame(
+                    egui::Frame::window(&ctx.style())
+                        .fill(Color32::from_rgb(24, 28, 38))
+                        .stroke(Stroke::new(1.0, accent))
+                        .rounding(14.0)
+                        .inner_margin(18.0),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(400.0);
+                    ui.label(
+                        RichText::new("Video compression takes some time — please wait...")
+                            .size(13.0)
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(10.0);
+                    ui.add(
+                        egui::ProgressBar::new(cs.progress)
+                            .show_percentage()
+                            .animate(true)
+                            .desired_height(16.0)
+                            .rounding(8.0),
+                    );
+                    ui.add_space(12.0);
+                    if ui
+                        .add(egui::Button::new("Cancel Compression").rounding(8.0).min_size(Vec2::new(140.0, 30.0)))
+                        .clicked()
+                    {
+                        do_cancel = true;
+                    }
+                });
+            if do_cancel {
+                cs.cancel.store(true, Ordering::Relaxed);
+            }
+        }
 
         // Minimal Top Header
         egui::TopBottomPanel::top("top_bar")

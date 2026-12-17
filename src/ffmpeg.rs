@@ -2,19 +2,23 @@ use crate::config::{cache_dir, find_tool, thumbs_dir};
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::{BufRead, BufReader};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{mpsc, Mutex, OnceLock};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const IDLE_PRIORITY_CLASS: u32 = 0x00000040;
 pub const WM_CACHE_READY: u32 = 0x8000 + 2;
 
-static TRANSCODE_LOCK: Mutex<()> = Mutex::new(());
 static THUMB_QUEUE: OnceLock<mpsc::Sender<String>> = OnceLock::new();
+
+pub enum CompressEvent {
+    Progress(f32),
+    Done(Result<String, String>),
+}
 
 pub fn get_cached_path(input_path: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
@@ -34,7 +38,6 @@ pub fn get_thumb_path(input_path: &str) -> PathBuf {
     thumbs_dir().join(format!("{:x}.jpg", hasher.finish()))
 }
 
-/// Queues thumbnail generation on a single IDLE-priority worker so multiple videos never spike CPU.
 pub fn ensure_thumbnail_async(input_path: String) {
     let thumb = get_thumb_path(&input_path);
     if thumb.exists() || !Path::new(&input_path).exists() {
@@ -84,82 +87,7 @@ pub fn ensure_thumbnail_async(input_path: String) {
     let _ = tx.send(input_path);
 }
 
-/// Spawns an IDLE-priority, 2-thread background transcode (one at a time) for >1080p videos.
-pub fn prepare_video_async(input_path: String, tray_hwnd_raw: isize) {
-    std::thread::spawn(move || {
-        let _guard = TRANSCODE_LOCK.lock().ok();
-        let cache_file = get_cached_path(&input_path);
-        if cache_file.exists() {
-            return;
-        }
-
-        let height = probe_video_height(&input_path).unwrap_or(0);
-        if height <= 1080 {
-            return;
-        }
-
-        let ffmpeg_bin = find_tool("ffmpeg");
-        let tmp_file = cache_file.with_extension("tmp.mp4");
-        let tmp_str = tmp_file.to_string_lossy().into_owned();
-
-        let status = Command::new(&ffmpeg_bin)
-            .args([
-                "-y",
-                "-threads",
-                "2",
-                "-i",
-                &input_path,
-                "-vf",
-                "scale=-2:1080",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "21",
-                "-pix_fmt",
-                "yuv420p",
-                "-an",
-                "-movflags",
-                "+faststart",
-                &tmp_str,
-            ])
-            .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
-            .status();
-
-        if matches!(status, Ok(s) if s.success()) && tmp_file.exists() {
-            if fs::rename(&tmp_file, &cache_file).is_ok() {
-                let boxed = Box::new(input_path);
-                let ptr = Box::into_raw(boxed) as isize;
-                unsafe {
-                    let _ = PostMessageW(
-                        HWND(tray_hwnd_raw as *mut core::ffi::c_void),
-                        WM_CACHE_READY,
-                        WPARAM(0),
-                        LPARAM(ptr),
-                    );
-                }
-            }
-        } else {
-            let _ = fs::remove_file(&tmp_file);
-        }
-    });
-}
-
-pub fn clear_cache() -> usize {
-    let dir = cache_dir();
-    let mut removed = 0;
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if entry.path().is_file() && fs::remove_file(entry.path()).is_ok() {
-                removed += 1;
-            }
-        }
-    }
-    removed
-}
-
-fn probe_video_height(input_path: &str) -> Option<u32> {
+pub fn probe_video_height(input_path: &str) -> Option<u32> {
     if !Path::new(input_path).exists() {
         return None;
     }
@@ -188,4 +116,140 @@ fn probe_video_height(input_path: &str) -> Option<u32> {
         .trim()
         .parse::<u32>()
         .ok()
+}
+
+fn probe_duration_us(input_path: &str) -> Option<u64> {
+    let ffprobe_bin = find_tool("ffprobe");
+    let output = Command::new(&ffprobe_bin)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+            input_path,
+        ])
+        .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
+        .output()
+        .ok()?;
+
+    let secs: f64 = String::from_utf8_lossy(&output.stdout).trim().parse().ok()?;
+    if secs > 0.0 {
+        Some((secs * 1_000_000.0) as u64)
+    } else {
+        None
+    }
+}
+
+pub fn compress_video_with_progress(
+    input_path: String,
+    tx: mpsc::Sender<CompressEvent>,
+    cancel: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let cache_file = get_cached_path(&input_path);
+        if cache_file.exists() {
+            let _ = tx.send(CompressEvent::Done(Ok(
+                cache_file.to_string_lossy().into_owned(),
+            )));
+            return;
+        }
+
+        let total_us = probe_duration_us(&input_path).unwrap_or(0);
+        let ffmpeg_bin = find_tool("ffmpeg");
+        let tmp_file = cache_file.with_extension("tmp.mp4");
+        let tmp_str = tmp_file.to_string_lossy().into_owned();
+
+        let mut child = match Command::new(&ffmpeg_bin)
+            .args([
+                "-y",
+                "-threads",
+                "2",
+                "-i",
+                &input_path,
+                "-vf",
+                "scale=-2:1080",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "21",
+                "-pix_fmt",
+                "yuv420p",
+                "-an",
+                "-movflags",
+                "+faststart",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                &tmp_str,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(CompressEvent::Done(Err(format!("FFmpeg launch failed: {e}"))));
+                return;
+            }
+        };
+
+        if let Some(stdout) = child.stdout.take() {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&tmp_file);
+                    let _ = tx.send(CompressEvent::Done(Err("Compression cancelled".to_string())));
+                    return;
+                }
+                if let Some(val) = line.strip_prefix("out_time_us=") {
+                    if total_us > 0 {
+                        if let Ok(cur) = val.trim().parse::<u64>() {
+                            let pct = (cur as f32 / total_us as f32).clamp(0.0, 0.99);
+                            let _ = tx.send(CompressEvent::Progress(pct));
+                        }
+                    }
+                }
+            }
+        }
+
+        let status = child.wait();
+        if cancel.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(&tmp_file);
+            let _ = tx.send(CompressEvent::Done(Err("Compression cancelled".to_string())));
+            return;
+        }
+
+        if matches!(status, Ok(s) if s.success()) && tmp_file.exists() {
+            if fs::rename(&tmp_file, &cache_file).is_ok() {
+                let _ = tx.send(CompressEvent::Progress(1.0));
+                let _ = tx.send(CompressEvent::Done(Ok(
+                    cache_file.to_string_lossy().into_owned(),
+                )));
+                return;
+            }
+        }
+
+        let _ = fs::remove_file(&tmp_file);
+        let _ = tx.send(CompressEvent::Done(Err("FFmpeg compression failed".to_string())));
+    });
+}
+
+pub fn clear_cache() -> usize {
+    let dir = cache_dir();
+    let mut removed = 0;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.path().is_file() && fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
 }
