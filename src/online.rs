@@ -4,9 +4,26 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
 
-const CURATED_STORE_URL: &str =
-    "https://raw.githubusercontent.com/Not-RK/livewall-win11/main/store/store.json";
+const CDN_STORE_URL: &str =
+    "https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/store/store.json";
+const GH_RAW_STORE_URL: &str =
+    "https://github.com/Not-RK/livewall-win11/raw/main/store/store.json";
+const EMBEDDED_STORE_JSON: &str = include_str!("../store/store.json");
+
+static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn agent() -> &'static ureq::Agent {
+    HTTP_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(6))
+            .timeout_read(Duration::from_secs(15))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) LiveWall/0.3")
+            .build()
+    })
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct OnlineWallpaper {
@@ -21,13 +38,15 @@ pub struct OnlineWallpaper {
 }
 
 pub fn fetch_curated_store() -> Result<Vec<OnlineWallpaper>, String> {
-    let items: Vec<OnlineWallpaper> = ureq::get(CURATED_STORE_URL)
-        .set("User-Agent", "LiveWall-Win11/0.2")
-        .call()
-        .map_err(|e| format!("Store fetch error: {e}"))?
-        .into_json()
-        .map_err(|e| format!("Store JSON error: {e}"))?;
-    Ok(items)
+    for url in [CDN_STORE_URL, GH_RAW_STORE_URL] {
+        if let Ok(resp) = agent().get(url).call() {
+            if let Ok(items) = resp.into_json::<Vec<OnlineWallpaper>>() {
+                return Ok(items);
+            }
+        }
+    }
+    serde_json::from_str::<Vec<OnlineWallpaper>>(EMBEDDED_STORE_JSON)
+        .map_err(|e| format!("Store fallback error: {e}"))
 }
 
 /// Fetches live wallpapers with real preview thumbnails and 1080p MP4 links from MotionBGs.
@@ -39,8 +58,8 @@ pub fn fetch_motionbgs(query: &str) -> Result<Vec<OnlineWallpaper>, String> {
         format!("https://motionbgs.com/search?q={}", q.replace(' ', "+"))
     };
 
-    let html = ureq::get(&url)
-        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+    let html = agent()
+        .get(&url)
         .call()
         .map_err(|e| format!("MotionBGs error: {e}"))?
         .into_string()
@@ -54,7 +73,7 @@ pub fn fetch_motionbgs(query: &str) -> Result<Vec<OnlineWallpaper>, String> {
         let Some(end) = part.find(".jpg") else {
             continue;
         };
-        let rel = &part[..end]; // e.g. "10536/marin-dark-elegance.3840x2160"
+        let rel = &part[..end];
         let Some((id_str, rest)) = rel.split_once('/') else {
             continue;
         };
@@ -111,10 +130,7 @@ pub fn ensure_online_thumb_async(id: String, thumb_url: String) {
         return;
     }
     std::thread::spawn(move || {
-        if let Ok(resp) = ureq::get(&thumb_url)
-            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-            .call()
-        {
+        if let Ok(resp) = agent().get(&thumb_url).call() {
             let tmp = dest.with_extension("tmp");
             if let Ok(mut file) = File::create(&tmp) {
                 let mut reader = resp.into_reader();
@@ -141,8 +157,8 @@ pub fn download_video(url: &str, name_hint: &str) -> Result<PathBuf, String> {
     };
     let dest = downloads_dir().join(filename);
 
-    let resp = ureq::get(url)
-        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+    let resp = agent()
+        .get(url)
         .call()
         .map_err(|e| format!("Download failed: {e}"))?;
 
