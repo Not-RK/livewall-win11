@@ -1,4 +1,4 @@
-use crate::config::{set_startup, AppConfig};
+use crate::config::{downloads_dir, set_startup, AppConfig};
 use crate::desktop::{enumerate_monitors, MonitorRect};
 use crate::ffmpeg::{self, CompressEvent};
 use crate::online::{
@@ -556,46 +556,46 @@ impl LiveWallApp {
         border_col: Color32,
         accent: Color32,
     ) {
-        // 1. Glowing Hero Stage
-        let hero_w = ui.available_width().min(660.0);
-        let hero_h = (hero_w * 9.0 / 16.0).min(290.0);
+        // 1. Sleek Borderless Hero Banner
+        let hero_w = ui.available_width().min(680.0);
+        let hero_h = (hero_w * 9.0 / 16.0).min(245.0);
 
         ui.vertical_centered(|ui| {
             egui::Frame::none()
-                .fill(card_bg)
-                .stroke(Stroke::new(1.5, Color32::from_rgb(59, 130, 246)))
+                .fill(Color32::from_rgb(19, 22, 30))
+                .stroke(Stroke::new(1.0, Color32::from_rgb(44, 52, 70)))
                 .rounding(14.0)
-                .inner_margin(8.0)
+                .inner_margin(6.0)
                 .show(ui, |ui| {
                     ui.set_max_width(hero_w);
                     let active_video = self.config.wallpaper_path.clone();
                     let active_shader = self.config.active_shader.clone();
 
                     if let Some(ref sname) = active_shader {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(hero_w - 16.0, hero_h - 46.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 10.0, Color32::from_rgb(30, 41, 78));
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(hero_w - 12.0, hero_h - 42.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 10.0, Color32::from_rgb(28, 38, 72));
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
                             format!("Active Shader: {sname}"),
-                            egui::FontId::proportional(20.0),
+                            egui::FontId::proportional(19.0),
                             Color32::WHITE,
                         );
                     } else if let Some(ref vpath) = active_video {
                         if let Some(tex) = self.get_or_load_thumb(ctx, vpath) {
-                            ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::new(hero_w - 16.0, hero_h - 46.0)).rounding(10.0));
+                            ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::new(hero_w - 12.0, hero_h - 42.0)).rounding(10.0));
                         } else {
-                            let (rect, _) = ui.allocate_exact_size(Vec2::new(hero_w - 16.0, hero_h - 46.0), egui::Sense::hover());
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(hero_w - 12.0, hero_h - 42.0), egui::Sense::hover());
                             ui.painter().rect_filled(rect, 10.0, Color32::from_rgb(20, 24, 34));
                         }
                     } else {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(hero_w - 16.0, hero_h - 46.0), egui::Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(hero_w - 12.0, hero_h - 42.0), egui::Sense::hover());
                         ui.painter().rect_filled(rect, 10.0, Color32::from_rgb(20, 24, 34));
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            "Click '+ Add Video' or open 'Discover' to set a Live Wallpaper",
-                            egui::FontId::proportional(15.0),
+                            "Click '+ Add Video' or 'Discover' to set a Live Wallpaper",
+                            egui::FontId::proportional(14.0),
                             Color32::from_rgb(156, 163, 175),
                         );
                     }
@@ -615,11 +615,11 @@ impl LiveWallApp {
                         ui.painter().circle_filled(dot_rect.center(), 4.0, Color32::from_rgb(52, 211, 153));
                         ui.label(RichText::new("ACTIVE · 1080p · iGPU").size(11.0).strong().color(Color32::from_rgb(52, 211, 153)));
                         ui.add_space(8.0);
-                        ui.label(RichText::new(title).size(13.0).strong().color(Color32::WHITE));
+                        ui.label(RichText::new(title).size(12.5).strong().color(Color32::WHITE));
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .add(egui::Button::new("Play / Pause").rounding(8.0).min_size(Vec2::new(96.0, 26.0)))
+                                .add(egui::Button::new("Play / Pause").rounding(12.0).min_size(Vec2::new(94.0, 26.0)))
                                 .clicked()
                             {
                                 notify_daemon(WM_UI_PLAY_PAUSE, 0);
@@ -629,74 +629,152 @@ impl LiveWallApp {
                 });
         });
 
-        ui.add_space(14.0);
-        ui.label(RichText::new("Recent Filmstrip").size(14.0).strong().color(Color32::from_rgb(209, 213, 219)));
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
-        // 2. Horizontal Filmstrip Cards
-        if self.config.recent_wallpapers.is_empty() {
-            ui.label(RichText::new("Your saved wallpapers will appear here as a horizontal filmstrip.").color(Color32::from_rgb(140, 150, 168)));
-        } else {
-            let paths = self.config.recent_wallpapers.clone();
-            let mut to_apply: Option<String> = None;
+        // 2. Categorized Library: "My Added" & "Downloaded"
+        let dl_dir = downloads_dir().to_string_lossy().to_lowercase();
+        let all_paths = self.config.recent_wallpapers.clone();
+        let mut my_added = Vec::new();
+        let mut downloaded = Vec::new();
+        for p in all_paths {
+            if p.to_lowercase().starts_with(&dl_dir) {
+                downloaded.push(p);
+            } else {
+                my_added.push(p);
+            }
+        }
 
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for path in &paths {
-                        let is_active = self.config.active_shader.is_none()
-                            && self.config.wallpaper_path.as_deref() == Some(path.as_str());
-                        let tex = self.get_or_load_thumb(ctx, path);
-                        let name = Path::new(path)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| path.clone());
+        let mut to_apply: Option<String> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            // Section A: My Added
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("My Added ({})", my_added.len()))
+                        .size(14.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+            });
+            ui.add_space(6.0);
+            if my_added.is_empty() {
+                ui.label(
+                    RichText::new("Use '+ Add Video' or '+ Add Folder' to add your own wallpapers.")
+                        .size(12.0)
+                        .color(Color32::from_rgb(130, 140, 158)),
+                );
+            } else {
+                to_apply = to_apply.or_else(|| {
+                    self.draw_card_row(ctx, ui, "row_my_added", &my_added, false, card_bg, border_col, accent)
+                });
+            }
 
-                        egui::Frame::none()
-                            .fill(card_bg)
-                            .stroke(Stroke::new(if is_active { 1.5 } else { 1.0 }, if is_active { accent } else { border_col }))
-                            .rounding(10.0)
-                            .inner_margin(6.0)
-                            .show(ui, |ui| {
-                                ui.set_width(196.0);
-                                ui.vertical(|ui| {
-                                    if let Some(t) = tex {
-                                        let resp = ui.add(
-                                            egui::Image::new(&t)
-                                                .fit_to_exact_size(Vec2::new(184.0, 104.0))
-                                                .rounding(8.0)
-                                                .sense(egui::Sense::click()),
-                                        );
-                                        if resp.clicked() {
-                                            to_apply = Some(path.clone());
-                                        }
-                                    } else {
-                                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(184.0, 104.0), egui::Sense::click());
-                                        ui.painter().rect_filled(rect, 8.0, Color32::from_rgb(28, 32, 42));
-                                        if resp.clicked() {
-                                            to_apply = Some(path.clone());
-                                        }
+            ui.add_space(14.0);
+
+            // Section B: Downloaded from Discover
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Downloaded ({})", downloaded.len()))
+                        .size(14.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+            });
+            ui.add_space(6.0);
+            if downloaded.is_empty() {
+                ui.label(
+                    RichText::new("Wallpapers downloaded from 'Discover' will appear here.")
+                        .size(12.0)
+                        .color(Color32::from_rgb(130, 140, 158)),
+                );
+            } else {
+                to_apply = to_apply.or_else(|| {
+                    self.draw_card_row(ctx, ui, "row_downloaded", &downloaded, true, card_bg, border_col, accent)
+                });
+            }
+        });
+
+        if let Some(p) = to_apply {
+            self.apply_wallpaper(p);
+        }
+    }
+
+    fn draw_card_row(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        salt: &str,
+        paths: &[String],
+        is_discover: bool,
+        card_bg: Color32,
+        border_col: Color32,
+        accent: Color32,
+    ) -> Option<String> {
+        let mut to_apply: Option<String> = None;
+        egui::ScrollArea::horizontal().id_salt(salt).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for path in paths {
+                    let is_active = self.config.active_shader.is_none()
+                        && self.config.wallpaper_path.as_deref() == Some(path.as_str());
+                    let tex = self.get_or_load_thumb(ctx, path);
+                    let raw_name = Path::new(path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone());
+                    let short_name: String = if raw_name.chars().count() > 24 {
+                        format!("{}...", raw_name.chars().take(21).collect::<String>())
+                    } else {
+                        raw_name
+                    };
+
+                    egui::Frame::none()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(if is_active { 1.5 } else { 1.0 }, if is_active { accent } else { border_col }))
+                        .rounding(10.0)
+                        .inner_margin(5.0)
+                        .show(ui, |ui| {
+                            ui.set_width(186.0);
+                            ui.vertical(|ui| {
+                                if let Some(t) = tex {
+                                    let resp = ui.add(
+                                        egui::Image::new(&t)
+                                            .fit_to_exact_size(Vec2::new(176.0, 99.0))
+                                            .rounding(7.0)
+                                            .sense(egui::Sense::click()),
+                                    );
+                                    if resp.clicked() {
+                                        to_apply = Some(path.clone());
                                     }
-                                    ui.add_space(4.0);
+                                } else {
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(176.0, 99.0), egui::Sense::click());
+                                    ui.painter().rect_filled(rect, 7.0, Color32::from_rgb(28, 32, 42));
+                                    if resp.clicked() {
+                                        to_apply = Some(path.clone());
+                                    }
+                                }
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
                                     if ui
                                         .add(
-                                            egui::Button::new(RichText::new(name).size(12.0).color(Color32::WHITE))
+                                            egui::Button::new(RichText::new(short_name).size(11.5).color(Color32::WHITE))
                                                 .fill(Color32::TRANSPARENT),
                                         )
                                         .clicked()
                                     {
                                         to_apply = Some(path.clone());
                                     }
+                                    if is_discover {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(RichText::new("Discover").size(10.0).color(Color32::from_rgb(96, 165, 250)));
+                                        });
+                                    }
                                 });
                             });
-                        ui.add_space(10.0);
-                    }
-                });
+                        });
+                    ui.add_space(8.0);
+                }
             });
-
-            if let Some(p) = to_apply {
-                self.apply_wallpaper(p);
-            }
-        }
+        });
+        to_apply
     }
 
     fn draw_shaders_tab(&mut self, ui: &mut egui::Ui, card_bg: Color32, border_col: Color32, accent: Color32) {
