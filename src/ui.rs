@@ -90,17 +90,32 @@ fn notify_daemon(msg: u32, wparam: usize) {
     }
 }
 
+fn load_app_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../assets/icon.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
 pub fn run_ui() {
+    let mut vp = egui::ViewportBuilder::default()
+        .with_title("FerroPane")
+        .with_inner_size([1060.0, 680.0])
+        .with_min_inner_size([740.0, 520.0]);
+    if let Some(icon) = load_app_icon() {
+        vp = vp.with_icon(std::sync::Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("LiveWall")
-            .with_inner_size([1060.0, 680.0])
-            .with_min_inner_size([740.0, 520.0]),
+        viewport: vp,
         ..Default::default()
     };
 
     let _ = eframe::run_native(
-        "LiveWall",
+        "FerroPane",
         options,
         Box::new(|cc| Ok(Box::new(LiveWallApp::new(cc)))),
     );
@@ -154,6 +169,7 @@ struct LiveWallApp {
     monitors: Vec<MonitorRect>,
     selected_monitor: usize,
     thumbs: HashMap<String, Option<TextureHandle>>,
+    app_icon: Option<TextureHandle>,
     tab: NavTab,
     lib_filter: LibFilter,
     lib_search: String,
@@ -193,11 +209,22 @@ impl LiveWallApp {
             let _ = utx.send(UpdateEvent::Checked(updater::check_for_update()));
         });
 
+        let app_icon = image::load_from_memory(include_bytes!("../assets/icon.png"))
+            .ok()
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                cc.egui_ctx
+                    .load_texture("app_icon", color_img, egui::TextureOptions::LINEAR)
+            });
+
         Self {
             config,
             monitors,
             selected_monitor: 0,
             thumbs: HashMap::new(),
+            app_icon,
             tab: NavTab::Library,
             lib_filter: LibFilter::All,
             lib_search: String::new(),
@@ -584,7 +611,11 @@ impl eframe::App for LiveWallApp {
             .frame(egui::Frame::none().fill(pal.bg).inner_margin(egui::Margin::symmetric(16.0, 10.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("LiveWall").size(19.0).strong().color(pal.text));
+                    if let Some(ref ic) = self.app_icon {
+                        ui.add(egui::Image::new(ic).fit_to_exact_size(Vec2::new(22.0, 22.0)).rounding(5.0));
+                        ui.add_space(4.0);
+                    }
+                    ui.label(RichText::new("FerroPane").size(19.0).strong().color(pal.text));
                     ui.label(
                         RichText::new(format!("({} wallpapers)", self.config.recent_wallpapers.len()))
                             .size(12.5)
