@@ -5,12 +5,16 @@ use std::hash::{Hash, Hasher};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{mpsc, Mutex, OnceLock};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x00004000;
+const IDLE_PRIORITY_CLASS: u32 = 0x00000040;
 pub const WM_CACHE_READY: u32 = 0x8000 + 2;
+
+static TRANSCODE_LOCK: Mutex<()> = Mutex::new(());
+static THUMB_QUEUE: OnceLock<mpsc::Sender<String>> = OnceLock::new();
 
 pub fn get_cached_path(input_path: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
@@ -30,44 +34,60 @@ pub fn get_thumb_path(input_path: &str) -> PathBuf {
     thumbs_dir().join(format!("{:x}.jpg", hasher.finish()))
 }
 
+/// Queues thumbnail generation on a single IDLE-priority worker so multiple videos never spike CPU.
 pub fn ensure_thumbnail_async(input_path: String) {
     let thumb = get_thumb_path(&input_path);
     if thumb.exists() || !Path::new(&input_path).exists() {
         return;
     }
-    std::thread::spawn(move || {
-        let ffmpeg_bin = find_tool("ffmpeg");
-        let tmp = thumb.with_extension("tmp.jpg");
-        let tmp_str = tmp.to_string_lossy().into_owned();
-        let status = Command::new(&ffmpeg_bin)
-            .args([
-                "-y",
-                "-ss",
-                "00:00:01",
-                "-i",
-                &input_path,
-                "-vframes",
-                "1",
-                "-vf",
-                "scale=240:135:force_original_aspect_ratio=increase,crop=240:135",
-                "-q:v",
-                "5",
-                &tmp_str,
-            ])
-            .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
-            .status();
-        if matches!(status, Ok(s) if s.success()) && tmp.exists() {
-            let _ = fs::rename(&tmp, &thumb);
-        } else {
-            let _ = fs::remove_file(&tmp);
-        }
+
+    let tx = THUMB_QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for path in rx {
+                let thumb = get_thumb_path(&path);
+                if thumb.exists() || !Path::new(&path).exists() {
+                    continue;
+                }
+                let ffmpeg_bin = find_tool("ffmpeg");
+                let tmp = thumb.with_extension("tmp.jpg");
+                let tmp_str = tmp.to_string_lossy().into_owned();
+                let status = Command::new(&ffmpeg_bin)
+                    .args([
+                        "-y",
+                        "-threads",
+                        "2",
+                        "-ss",
+                        "00:00:01",
+                        "-i",
+                        &path,
+                        "-vframes",
+                        "1",
+                        "-vf",
+                        "scale=240:135:force_original_aspect_ratio=increase,crop=240:135",
+                        "-q:v",
+                        "5",
+                        &tmp_str,
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
+                    .status();
+                if matches!(status, Ok(s) if s.success()) && tmp.exists() {
+                    let _ = fs::rename(&tmp, &thumb);
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                }
+            }
+        });
+        tx
     });
+
+    let _ = tx.send(input_path);
 }
 
-/// Spawns a low-priority background thread to transcode >1080p videos to 1080p H.264.
-/// Posts WM_CACHE_READY to `tray_hwnd_raw` when complete.
+/// Spawns an IDLE-priority, 2-thread background transcode (one at a time) for >1080p videos.
 pub fn prepare_video_async(input_path: String, tray_hwnd_raw: isize) {
     std::thread::spawn(move || {
+        let _guard = TRANSCODE_LOCK.lock().ok();
         let cache_file = get_cached_path(&input_path);
         if cache_file.exists() {
             return;
@@ -85,6 +105,8 @@ pub fn prepare_video_async(input_path: String, tray_hwnd_raw: isize) {
         let status = Command::new(&ffmpeg_bin)
             .args([
                 "-y",
+                "-threads",
+                "2",
                 "-i",
                 &input_path,
                 "-vf",
@@ -92,9 +114,9 @@ pub fn prepare_video_async(input_path: String, tray_hwnd_raw: isize) {
                 "-c:v",
                 "libx264",
                 "-preset",
-                "fast",
+                "veryfast",
                 "-crf",
-                "20",
+                "21",
                 "-pix_fmt",
                 "yuv420p",
                 "-an",
@@ -102,7 +124,7 @@ pub fn prepare_video_async(input_path: String, tray_hwnd_raw: isize) {
                 "+faststart",
                 &tmp_str,
             ])
-            .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
+            .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
             .status();
 
         if matches!(status, Ok(s) if s.success()) && tmp_file.exists() {
@@ -154,7 +176,7 @@ fn probe_video_height(input_path: &str) -> Option<u32> {
             "csv=p=0",
             input_path,
         ])
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
         .output()
         .ok()?;
 
