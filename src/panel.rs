@@ -16,7 +16,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, MoveWindow, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
     SetWindowTextW, ShowWindow, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, LBN_DBLCLK,
     LBS_NOTIFY, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN,
-    SS_LEFT, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_GETMINMAXINFO, WM_SETFONT,
+    SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_COMMAND,
+    WM_GETMINMAXINFO, WM_SETFONT,
     WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 
@@ -140,13 +141,13 @@ pub unsafe fn create_quick_panel(tray_hwnd: HWND) -> HWND {
     add_ctrl(w!("BUTTON"), IDC_BTN_PLAY_PAUSE, w!("Play / Pause"), BS_PUSHBUTTON as u32);
     add_ctrl(w!("BUTTON"), IDC_BTN_CLEAR_CACHE, w!("Clear 1080p Cache"), BS_PUSHBUTTON as u32);
 
-    add_ctrl(w!("STATIC"), IDC_LBL_SECTION_SETTINGS, w!("Playback & Smart Auto-Pause"), SS_LEFT);
+    add_ctrl(w!("STATIC"), IDC_LBL_SECTION_SETTINGS, w!("Playback & Smart Auto-Pause"), 0);
     add_ctrl(w!("BUTTON"), IDC_CHK_FS, w!("Auto-Pause on Fullscreen / Maximized Apps"), BS_AUTOCHECKBOX as u32);
     add_ctrl(w!("BUTTON"), IDC_CHK_BAT, w!("Auto-Pause on Battery / Power Saver"), BS_AUTOCHECKBOX as u32);
     add_ctrl(w!("BUTTON"), IDC_CHK_DOWNSCALE, w!("Smart 1080p iGPU Auto-Optimize (FFmpeg)"), BS_AUTOCHECKBOX as u32);
     add_ctrl(w!("BUTTON"), IDC_CHK_STARTUP, w!("Start with Windows"), BS_AUTOCHECKBOX as u32);
 
-    add_ctrl(w!("STATIC"), IDC_LBL_SECTION_LIBRARY, w!("Wallpaper Library (Double-click to apply)"), SS_LEFT);
+    add_ctrl(w!("STATIC"), IDC_LBL_SECTION_LIBRARY, w!("Wallpaper Library (Double-click to apply)"), 0);
     add_ctrl(
         w!("LISTBOX"),
         IDC_LIST_RECENT,
@@ -154,7 +155,7 @@ pub unsafe fn create_quick_panel(tray_hwnd: HWND) -> HWND {
         (LBS_NOTIFY as u32) | WS_BORDER.0 | WS_VSCROLL.0,
     );
     add_ctrl(w!("BUTTON"), IDC_BTN_APPLY_SEL, w!("Apply Selected Wallpaper"), BS_PUSHBUTTON as u32);
-    add_ctrl(w!("STATIC"), IDC_LBL_STATUS, w!("Active: None"), SS_LEFT);
+    add_ctrl(w!("STATIC"), IDC_LBL_STATUS, w!("Active: None"), 0);
 
     layout_controls(hwnd);
     hwnd
