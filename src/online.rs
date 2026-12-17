@@ -1,5 +1,6 @@
 use crate::config::{downloads_dir, thumbs_dir};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -19,33 +20,6 @@ pub struct OnlineWallpaper {
     pub mp4_url: String,
 }
 
-#[derive(Deserialize)]
-struct ArchiveSearchResp {
-    response: ArchiveDocs,
-}
-
-#[derive(Deserialize)]
-struct ArchiveDocs {
-    docs: Vec<ArchiveDoc>,
-}
-
-#[derive(Deserialize)]
-struct ArchiveDoc {
-    identifier: String,
-    title: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ArchiveFilesResp {
-    result: Option<Vec<ArchiveFile>>,
-}
-
-#[derive(Deserialize)]
-struct ArchiveFile {
-    name: String,
-    format: Option<String>,
-}
-
 pub fn fetch_curated_store() -> Result<Vec<OnlineWallpaper>, String> {
     let items: Vec<OnlineWallpaper> = ureq::get(CURATED_STORE_URL)
         .set("User-Agent", "LiveWall-Win11/0.2")
@@ -56,51 +30,66 @@ pub fn fetch_curated_store() -> Result<Vec<OnlineWallpaper>, String> {
     Ok(items)
 }
 
-pub fn search_online(query: &str) -> Result<Vec<OnlineWallpaper>, String> {
-    let q = if query.trim().is_empty() {
-        "abstract loop animation"
+/// Fetches live wallpapers with real preview thumbnails and 1080p MP4 links from MotionBGs.
+pub fn fetch_motionbgs(query: &str) -> Result<Vec<OnlineWallpaper>, String> {
+    let q = query.trim();
+    let url = if q.is_empty() {
+        "https://motionbgs.com/".to_string()
     } else {
-        query.trim()
+        format!("https://motionbgs.com/search?q={}", q.replace(' ', "+"))
     };
-    let encoded = q.replace(' ', "+");
-    let url = format!(
-        "https://archive.org/advancedsearch.php?q=mediatype:movies+AND+({encoded})&fl[]=identifier,title&rows=12&output=json"
-    );
 
-    let resp: ArchiveSearchResp = ureq::get(&url)
-        .set("User-Agent", "LiveWall-Win11/0.2")
+    let html = ureq::get(&url)
+        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
         .call()
-        .map_err(|e| format!("Network error: {e}"))?
-        .into_json()
-        .map_err(|e| format!("JSON parse error: {e}"))?;
+        .map_err(|e| format!("MotionBGs error: {e}"))?
+        .into_string()
+        .map_err(|e| format!("Read error: {e}"))?;
 
     let mut items = Vec::new();
-    for doc in resp.response.docs.into_iter().take(8) {
-        let meta_url = format!("https://archive.org/metadata/{}/files", doc.identifier);
-        if let Ok(r) = ureq::get(&meta_url).set("User-Agent", "LiveWall-Win11/0.2").call() {
-            if let Ok(files) = r.into_json::<ArchiveFilesResp>() {
-                if let Some(list) = files.result {
-                    if let Some(mp4) = list.into_iter().find(|f| {
-                        f.name.to_lowercase().ends_with(".mp4")
-                            || f.format.as_deref() == Some("MPEG4")
-                    }) {
-                        let dl = format!(
-                            "https://archive.org/download/{}/{}",
-                            doc.identifier, mp4.name
-                        );
-                        let thumb = format!("https://archive.org/services/img/{}", doc.identifier);
-                        items.push(OnlineWallpaper {
-                            id: doc.identifier.clone(),
-                            title: doc.title.unwrap_or_else(|| doc.identifier.clone()),
-                            category: "Archive".to_string(),
-                            thumb_url: thumb,
-                            mp4_url: dl,
-                        });
-                    }
+    let mut seen = HashSet::new();
+    let marker = "/i/c/364x205/media/";
+
+    for part in html.split(marker).skip(1) {
+        let Some(end) = part.find(".jpg") else {
+            continue;
+        };
+        let rel = &part[..end]; // e.g. "10536/marin-dark-elegance.3840x2160"
+        let Some((id_str, rest)) = rel.split_once('/') else {
+            continue;
+        };
+        if !seen.insert(id_str.to_string()) {
+            continue;
+        }
+        let slug = rest.split('.').next().unwrap_or(rest);
+        let title = slug
+            .split('-')
+            .map(|w| {
+                let mut ch = w.chars();
+                match ch.next() {
+                    Some(c) => format!("{}{}", c.to_uppercase(), ch.as_str()),
+                    None => String::new(),
                 }
-            }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        let thumb_url = format!("https://motionbgs.com{marker}{rel}.jpg");
+        let mp4_url = format!("https://motionbgs.com/media/{id_str}/{slug}.1920x1080.mp4");
+
+        items.push(OnlineWallpaper {
+            id: format!("mbg_{id_str}"),
+            title,
+            category: "MotionBGs · 1080p".to_string(),
+            thumb_url,
+            mp4_url,
+        });
+
+        if items.len() >= 18 {
+            break;
         }
     }
+
     Ok(items)
 }
 
@@ -123,7 +112,7 @@ pub fn ensure_online_thumb_async(id: String, thumb_url: String) {
     }
     std::thread::spawn(move || {
         if let Ok(resp) = ureq::get(&thumb_url)
-            .set("User-Agent", "LiveWall-Win11/0.2")
+            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
             .call()
         {
             let tmp = dest.with_extension("tmp");
@@ -153,7 +142,7 @@ pub fn download_video(url: &str, name_hint: &str) -> Result<PathBuf, String> {
     let dest = downloads_dir().join(filename);
 
     let resp = ureq::get(url)
-        .set("User-Agent", "LiveWall-Win11/0.2")
+        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
         .call()
         .map_err(|e| format!("Download failed: {e}"))?;
 

@@ -2,8 +2,8 @@ use crate::config::{set_startup, AppConfig};
 use crate::desktop::{enumerate_monitors, MonitorRect};
 use crate::ffmpeg;
 use crate::online::{
-    download_video, ensure_online_thumb_async, fetch_curated_store, get_online_thumb_path,
-    search_online, OnlineWallpaper,
+    download_video, ensure_online_thumb_async, fetch_curated_store, fetch_motionbgs,
+    get_online_thumb_path, OnlineWallpaper,
 };
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
 use std::collections::HashMap;
@@ -95,7 +95,7 @@ impl LiveWallApp {
             selected_monitor: 0,
             thumbs: HashMap::new(),
             tab: Tab::Library,
-            search_query: "space nebula loop".to_string(),
+            search_query: String::new(),
             direct_url: String::new(),
             online_items: Vec::new(),
             online_busy: false,
@@ -150,9 +150,13 @@ impl LiveWallApp {
         let (tx, rx) = mpsc::channel();
         self.online_rx = Some(rx);
         self.online_busy = true;
-        self.status_note = format!("Searching online wallpapers for '{q}'...");
+        self.status_note = if q.trim().is_empty() {
+            "Loading MotionBGs Trending...".to_string()
+        } else {
+            format!("Searching MotionBGs for '{q}'...")
+        };
         std::thread::spawn(move || {
-            let res = search_online(&q);
+            let res = fetch_motionbgs(&q);
             let _ = tx.send(OnlineEvent::SearchDone(res));
         });
     }
@@ -278,7 +282,7 @@ impl eframe::App for LiveWallApp {
                     {
                         self.tab = Tab::Online;
                         if self.online_items.is_empty() && !self.online_busy {
-                            self.start_curated_store();
+                            self.start_online_search();
                         }
                     }
 
@@ -360,7 +364,7 @@ impl eframe::App for LiveWallApp {
                         .inner_margin(14.0)
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("Search Online Live Wallpapers (Open Archive Feed)")
+                                RichText::new("Online Discover (MotionBGs 1080p + Curated Store)")
                                     .size(15.0)
                                     .strong()
                                     .color(Color32::WHITE),
@@ -371,18 +375,28 @@ impl eframe::App for LiveWallApp {
                                 if ui
                                     .add_enabled(
                                         !self.online_busy,
-                                        egui::Button::new("LiveWall Curated Store").fill(accent).rounding(12.0),
+                                        egui::Button::new("Trending").fill(accent).rounding(12.0),
+                                    )
+                                    .clicked()
+                                {
+                                    self.search_query.clear();
+                                    self.start_online_search();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !self.online_busy,
+                                        egui::Button::new("My Repo Store").rounding(12.0),
                                     )
                                     .clicked()
                                 {
                                     self.start_curated_store();
                                 }
                                 let cats = [
-                                    ("Space", "space nebula loop"),
-                                    ("Cyberpunk", "cyberpunk neon loop"),
-                                    ("Anime", "anime loop animation"),
-                                    ("Nature", "nature waterfall loop"),
-                                    ("Abstract", "abstract 3d loop"),
+                                    ("Anime", "anime"),
+                                    ("Cyberpunk", "cyberpunk"),
+                                    ("Gaming", "gaming"),
+                                    ("Space", "space"),
+                                    ("Nature", "nature"),
                                 ];
                                 let mut picked_cat: Option<&str> = None;
                                 for (label, q) in cats {
