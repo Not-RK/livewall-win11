@@ -18,15 +18,30 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package LiveWall
+      - name: Package Portable ZIP
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target\release\livewall.exe dist\livewall.exe
-          Compress-Archive -Path dist\livewall.exe -DestinationPath LiveWall-Windows11.zip -Force
+          Compress-Archive -Path dist\livewall.exe -DestinationPath dist\LiveWall-Windows11.zip -Force
 
-      - name: Upload Build Artifact
+      - name: Build 1-Click Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc installer\livewall.iss
+
+      - name: Upload Portable ZIP
         uses: actions/upload-artifact@v4
         with:
           name: LiveWall-Windows11
-          path: LiveWall-Windows11.zip
+          path: dist\LiveWall-Windows11.zip
+
+      - name: Upload 1-Click Setup Installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiveWall-Setup
+          path: dist\LiveWall-Setup.exe

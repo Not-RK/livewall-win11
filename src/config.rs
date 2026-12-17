@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
@@ -12,6 +13,12 @@ pub struct AppConfig {
     pub wallpaper_path: Option<String>,
     #[serde(default)]
     pub recent_wallpapers: Vec<String>,
+    #[serde(default)]
+    pub per_monitor: bool,
+    #[serde(default)]
+    pub monitor_wallpapers: HashMap<String, String>,
+    #[serde(default)]
+    pub active_shader: Option<String>,
     pub auto_pause_fullscreen: bool,
     pub auto_pause_battery: bool,
     pub start_with_windows: bool,
@@ -23,6 +30,9 @@ impl Default for AppConfig {
         Self {
             wallpaper_path: None,
             recent_wallpapers: Vec::new(),
+            per_monitor: false,
+            monitor_wallpapers: HashMap::new(),
+            active_shader: None,
             auto_pause_fullscreen: true,
             auto_pause_battery: true,
             start_with_windows: false,
@@ -42,6 +52,12 @@ pub fn app_data_dir() -> PathBuf {
 
 pub fn cache_dir() -> PathBuf {
     let dir = app_data_dir().join("cache");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn thumbs_dir() -> PathBuf {
+    let dir = app_data_dir().join("thumbs");
     let _ = fs::create_dir_all(&dir);
     dir
 }

@@ -1,4 +1,4 @@
-use crate::config::{cache_dir, find_tool};
+use crate::config::{cache_dir, find_tool, thumbs_dir};
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -19,6 +19,49 @@ pub fn get_cached_path(input_path: &str) -> PathBuf {
         meta.len().hash(&mut hasher);
     }
     cache_dir().join(format!("{:x}_1080p.mp4", hasher.finish()))
+}
+
+pub fn get_thumb_path(input_path: &str) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    input_path.hash(&mut hasher);
+    if let Ok(meta) = fs::metadata(input_path) {
+        meta.len().hash(&mut hasher);
+    }
+    thumbs_dir().join(format!("{:x}.jpg", hasher.finish()))
+}
+
+pub fn ensure_thumbnail_async(input_path: String) {
+    let thumb = get_thumb_path(&input_path);
+    if thumb.exists() || !Path::new(&input_path).exists() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let ffmpeg_bin = find_tool("ffmpeg");
+        let tmp = thumb.with_extension("tmp.jpg");
+        let tmp_str = tmp.to_string_lossy().into_owned();
+        let status = Command::new(&ffmpeg_bin)
+            .args([
+                "-y",
+                "-ss",
+                "00:00:01",
+                "-i",
+                &input_path,
+                "-vframes",
+                "1",
+                "-vf",
+                "scale=240:135:force_original_aspect_ratio=increase,crop=240:135",
+                "-q:v",
+                "5",
+                &tmp_str,
+            ])
+            .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
+            .status();
+        if matches!(status, Ok(s) if s.success()) && tmp.exists() {
+            let _ = fs::rename(&tmp, &thumb);
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    });
 }
 
 /// Spawns a low-priority background thread to transcode >1080p videos to 1080p H.264.

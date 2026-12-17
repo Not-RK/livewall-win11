@@ -5,13 +5,14 @@ mod config;
 mod desktop;
 mod ffmpeg;
 mod media;
+mod shader;
 mod ui;
 
 use config::{set_startup, AppConfig};
 use ffmpeg::WM_CACHE_READY;
 use media::NativeMediaPlayer;
 use std::cell::RefCell;
-use std::process::Command;
+use std::process::{Child, Command};
 use ui::{WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -20,11 +21,12 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, IDI_APPLICATION, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WINDOW_EX_STYLE,
-    WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostQuitMessage,
+    RegisterClassW, SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage,
+    IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 const WM_TRAYICON: u32 = 0x8000 + 1;
@@ -39,10 +41,16 @@ const IDM_STARTUP: usize = 1005;
 const IDM_CLEAR_CACHE: usize = 1006;
 const IDM_EXIT: usize = 1007;
 
+struct MonitorSlot {
+    hwnd: HWND,
+    player: NativeMediaPlayer,
+    source_path: Option<String>,
+}
+
 struct AppState {
     config: AppConfig,
-    player: NativeMediaPlayer,
-    host_hwnd: HWND,
+    slots: Vec<MonitorSlot>,
+    shader_proc: Option<Child>,
     was_auto_paused: bool,
 }
 
@@ -56,36 +64,109 @@ fn open_ui_window() {
     }
 }
 
-fn play_with_instant_cache(st: &mut AppState, orig_path: &str, tray_hwnd: HWND) {
-    let cached = ffmpeg::get_cached_path(orig_path);
-    if cached.exists() {
-        st.player.start(&cached.to_string_lossy());
-    } else {
-        st.player.start(orig_path);
-        if st.config.smart_downscale {
-            ffmpeg::prepare_video_async(orig_path.to_string(), tray_hwnd.0 as isize);
+fn stop_all_playback(st: &mut AppState) {
+    if let Some(mut child) = st.shader_proc.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    for mut slot in st.slots.drain(..) {
+        slot.player.stop();
+        unsafe {
+            let _ = DestroyWindow(slot.hwnd);
         }
+    }
+}
+
+fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
+    stop_all_playback(st);
+
+    if let Some(ref shader_name) = st.config.active_shader {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(child) = Command::new(exe).args(["--shader", shader_name]).spawn() {
+                st.shader_proc = Some(child);
+            }
+        }
+        return;
+    }
+
+    let host_class = w!("LiveWallHostClass");
+    if st.config.per_monitor {
+        let monitors = desktop::enumerate_monitors();
+        for mon in monitors {
+            let path_opt = st
+                .config
+                .monitor_wallpapers
+                .get(&mon.name)
+                .cloned()
+                .or_else(|| st.config.wallpaper_path.clone());
+            if let Some(hwnd) =
+                desktop::create_wallpaper_host_rect(host_class, mon.x, mon.y, mon.w, mon.h)
+            {
+                let mut player = NativeMediaPlayer::new(hwnd);
+                if let Some(ref orig_path) = path_opt {
+                    let cached = ffmpeg::get_cached_path(orig_path);
+                    if cached.exists() {
+                        player.start(&cached.to_string_lossy());
+                    } else {
+                        player.start(orig_path);
+                        if st.config.smart_downscale {
+                            ffmpeg::prepare_video_async(orig_path.clone(), tray_hwnd.0 as isize);
+                        }
+                    }
+                }
+                st.slots.push(MonitorSlot {
+                    hwnd,
+                    player,
+                    source_path: path_opt,
+                });
+            }
+        }
+    } else if let Some(hwnd) = desktop::create_wallpaper_host(host_class) {
+        let mut player = NativeMediaPlayer::new(hwnd);
+        let path_opt = st.config.wallpaper_path.clone();
+        if let Some(ref orig_path) = path_opt {
+            let cached = ffmpeg::get_cached_path(orig_path);
+            if cached.exists() {
+                player.start(&cached.to_string_lossy());
+            } else {
+                player.start(orig_path);
+                if st.config.smart_downscale {
+                    ffmpeg::prepare_video_async(orig_path.clone(), tray_hwnd.0 as isize);
+                }
+            }
+        }
+        st.slots.push(MonitorSlot {
+            hwnd,
+            player,
+            source_path: path_opt,
+        });
     }
 }
 
 fn apply_wallpaper_path(tray_hwnd: HWND, path_str: String) {
     STATE.with(|s| {
         if let Some(ref mut st) = *s.borrow_mut() {
+            st.config.active_shader = None;
             st.config.wallpaper_path = Some(path_str.clone());
             st.config.add_recent(&path_str);
             st.config.save();
-            play_with_instant_cache(st, &path_str, tray_hwnd);
+            apply_active_mode(st, tray_hwnd);
         }
     });
 }
 
 fn main() {
-    if std::env::args().any(|a| a == "--ui") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--ui") {
         ui::run_ui();
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--shader") {
+        let name = args.get(pos + 1).cloned().unwrap_or_else(|| "Nebula Drift".to_string());
+        shader::run_shader(name);
+        return;
+    }
 
-    // Single-instance check for daemon: if already running, just open UI and exit
     unsafe {
         if let Ok(existing) = FindWindowW(w!("LiveWallTrayClass"), PCWSTR::null()) {
             if !existing.0.is_null() {
@@ -132,29 +213,20 @@ fn main() {
         )
         .expect("Failed to create tray window");
 
-        let host_hwnd =
-            desktop::create_wallpaper_host(host_class).expect("Failed to create host window");
-
         let config = AppConfig::load();
-        let player = NativeMediaPlayer::new(host_hwnd);
-
         STATE.with(|s| {
             let mut app = AppState {
-                config: config.clone(),
-                player,
-                host_hwnd,
+                config,
+                slots: Vec::new(),
+                shader_proc: None,
                 was_auto_paused: false,
             };
-            if let Some(ref path) = config.wallpaper_path {
-                play_with_instant_cache(&mut app, path, tray_hwnd);
-            }
+            apply_active_mode(&mut app, tray_hwnd);
             *s.borrow_mut() = Some(app);
         });
 
         add_tray_icon(tray_hwnd);
         SetTimer(tray_hwnd, TIMER_AUTOPAUSE, 750, None);
-
-        // Open modern UI on manual launch (skip if started minimized? Opening UI is great UX!)
         open_ui_window();
 
         let mut msg = MSG::default();
@@ -163,6 +235,11 @@ fn main() {
             DispatchMessageW(&msg);
         }
 
+        STATE.with(|s| {
+            if let Some(ref mut st) = *s.borrow_mut() {
+                stop_all_playback(st);
+            }
+        });
         remove_tray_icon(tray_hwnd);
     }
 }
@@ -222,7 +299,9 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_UI_PLAY_PAUSE => {
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
-                    st.player.toggle_pause();
+                    for slot in &mut st.slots {
+                        slot.player.toggle_pause();
+                    }
                 }
             });
             LRESULT(0)
@@ -238,9 +317,7 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_UI_APPLY_WALLPAPER => {
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
-                    if let Some(path) = st.config.wallpaper_path.clone() {
-                        play_with_instant_cache(st, &path, hwnd);
-                    }
+                    apply_active_mode(st, hwnd);
                 }
             });
             LRESULT(0)
@@ -250,10 +327,13 @@ unsafe extern "system" fn tray_wnd_proc(
                 let orig_path = Box::from_raw(lparam.0 as *mut String);
                 STATE.with(|s| {
                     if let Some(ref mut st) = *s.borrow_mut() {
-                        if st.config.wallpaper_path.as_deref() == Some(orig_path.as_str()) {
-                            let cached = ffmpeg::get_cached_path(&orig_path);
-                            if cached.exists() {
-                                st.player.start(&cached.to_string_lossy());
+                        let cached = ffmpeg::get_cached_path(&orig_path);
+                        if cached.exists() {
+                            let cached_str = cached.to_string_lossy().into_owned();
+                            for slot in &mut st.slots {
+                                if slot.source_path.as_deref() == Some(orig_path.as_str()) {
+                                    slot.player.start(&cached_str);
+                                }
                             }
                         }
                     }
@@ -264,16 +344,21 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_TIMER if wparam.0 == TIMER_AUTOPAUSE => {
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
+                    let first_hwnd = st.slots.first().map(|s| s.hwnd).unwrap_or_default();
                     let should_pause = autopause::should_auto_pause(
                         st.config.auto_pause_fullscreen,
                         st.config.auto_pause_battery,
-                        st.host_hwnd,
+                        first_hwnd,
                     );
                     if should_pause && !st.was_auto_paused {
-                        st.player.set_paused(true);
+                        for slot in &mut st.slots {
+                            slot.player.set_paused(true);
+                        }
                         st.was_auto_paused = true;
                     } else if !should_pause && st.was_auto_paused {
-                        st.player.set_paused(false);
+                        for slot in &mut st.slots {
+                            slot.player.set_paused(false);
+                        }
                         st.was_auto_paused = false;
                     }
                 }
@@ -343,7 +428,9 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         IDM_PLAY_PAUSE => {
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
-                    st.player.toggle_pause();
+                    for slot in &mut st.slots {
+                        slot.player.toggle_pause();
+                    }
                 }
             });
         }
@@ -378,7 +465,7 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         IDM_EXIT => {
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
-                    st.player.stop();
+                    stop_all_playback(st);
                 }
             });
             PostQuitMessage(0);
