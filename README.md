@@ -31,8 +31,6 @@ The compiled binary is output to `target\release\livewall.exe`.
 
 Thanks to these open-source GitHub projects for wallpaper assets, architecture ideas, and UI inspiration:
 
-- [usman-369/wallpapers](https://github.com/usman-369/wallpapers) — Curated live wallpaper collection used in the built-in store
-- [aamir-dev7/M7Wall](https://github.com/aamir-dev7/M7Wall) — Inspiration for Rust-native Windows desktop wallpaper & shader concepts
 - [lively-community/lively](https://github.com/lively-community/lively) — Inspiration for wallpaper library management and desktop integration ideas
 - [MrRockySL/Muro](https://github.com/MrRockySL/Muro) — Modern wallpaper app UI layout inspiration
 - [antwny/aura](https://github.com/antwny/aura) — Visual styling and dark/light theme inspiration
