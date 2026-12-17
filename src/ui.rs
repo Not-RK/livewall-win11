@@ -1,7 +1,10 @@
 use crate::config::{set_startup, AppConfig};
 use crate::desktop::{enumerate_monitors, MonitorRect};
 use crate::ffmpeg;
-use crate::online::{download_video, search_online, OnlineWallpaper};
+use crate::online::{
+    download_video, ensure_online_thumb_async, fetch_curated_store, get_online_thumb_path,
+    search_online, OnlineWallpaper,
+};
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
 use std::collections::HashMap;
 use std::path::Path;
@@ -131,6 +134,17 @@ impl LiveWallApp {
         self.status_note = format!("Active Shader: {name} (D3D11 Mouse + Audio Reactive)");
     }
 
+    fn start_curated_store(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.online_rx = Some(rx);
+        self.online_busy = true;
+        self.status_note = "Loading LiveWall Curated Store...".to_string();
+        std::thread::spawn(move || {
+            let res = fetch_curated_store();
+            let _ = tx.send(OnlineEvent::SearchDone(res));
+        });
+    }
+
     fn start_online_search(&mut self) {
         let q = self.search_query.clone();
         let (tx, rx) = mpsc::channel();
@@ -172,6 +186,34 @@ impl LiveWallApp {
             }
         } else {
             ffmpeg::ensure_thumbnail_async(video_path.to_string());
+        }
+        None
+    }
+
+    fn get_or_load_online_thumb(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        thumb_url: &str,
+    ) -> Option<TextureHandle> {
+        let key = format!("online:{id}");
+        if let Some(cached) = self.thumbs.get(&key) {
+            if cached.is_some() {
+                return cached.clone();
+            }
+        }
+        let thumb_file = get_online_thumb_path(id);
+        if thumb_file.exists() {
+            if let Ok(img) = image::open(&thumb_file) {
+                let rgb = img.to_rgb8();
+                let size = [rgb.width() as usize, rgb.height() as usize];
+                let color_img = ColorImage::from_rgb(size, rgb.as_raw());
+                let tex = ctx.load_texture(&key, color_img, egui::TextureOptions::LINEAR);
+                self.thumbs.insert(key, Some(tex.clone()));
+                return Some(tex);
+            }
+        } else {
+            ensure_online_thumb_async(id.to_string(), thumb_url.to_string());
         }
         None
     }
@@ -236,7 +278,7 @@ impl eframe::App for LiveWallApp {
                     {
                         self.tab = Tab::Online;
                         if self.online_items.is_empty() && !self.online_busy {
-                            self.start_online_search();
+                            self.start_curated_store();
                         }
                     }
 
@@ -325,7 +367,16 @@ impl eframe::App for LiveWallApp {
                             );
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Categories:").size(12.0).color(Color32::from_rgb(156, 163, 175)));
+                                ui.label(RichText::new("Sources:").size(12.0).color(Color32::from_rgb(156, 163, 175)));
+                                if ui
+                                    .add_enabled(
+                                        !self.online_busy,
+                                        egui::Button::new("LiveWall Curated Store").fill(accent).rounding(12.0),
+                                    )
+                                    .clicked()
+                                {
+                                    self.start_curated_store();
+                                }
                                 let cats = [
                                     ("Space", "space nebula loop"),
                                     ("Cyberpunk", "cyberpunk neon loop"),
@@ -396,34 +447,77 @@ impl eframe::App for LiveWallApp {
                             } else if self.online_items.is_empty() {
                                 ui.label("No results yet. Click Search above.");
                             } else {
+                                let items_clone = self.online_items.clone();
                                 let mut dl_req: Option<(String, String)> = None;
                                 egui::ScrollArea::vertical().show(ui, |ui| {
-                                    for item in &self.online_items {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(&item.title)
-                                                    .size(13.0)
-                                                    .color(Color32::WHITE),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new("Download & Apply")
+                                    for item in &items_clone {
+                                        let tex = self.get_or_load_online_thumb(
+                                            ctx,
+                                            &item.id,
+                                            &item.thumb_url,
+                                        );
+                                        egui::Frame::none()
+                                            .fill(Color32::from_rgb(36, 40, 50))
+                                            .stroke(Stroke::new(1.0, Color32::from_rgb(50, 55, 68)))
+                                            .rounding(8.0)
+                                            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    if let Some(t) = tex {
+                                                        ui.add(
+                                                            egui::Image::new(&t)
+                                                                .fit_to_exact_size(Vec2::new(112.0, 63.0))
                                                                 .rounding(6.0),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        dl_req = Some((
-                                                            item.mp4_url.clone(),
-                                                            item.id.clone(),
-                                                        ));
+                                                        );
+                                                    } else {
+                                                        let (rect, _) = ui.allocate_exact_size(
+                                                            Vec2::new(112.0, 63.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        ui.painter().rect_filled(
+                                                            rect,
+                                                            6.0,
+                                                            Color32::from_rgb(24, 27, 34),
+                                                        );
                                                     }
-                                                },
-                                            );
-                                        });
-                                        ui.separator();
+                                                    ui.add_space(10.0);
+                                                    ui.vertical(|ui| {
+                                                        ui.label(
+                                                            RichText::new(&item.title)
+                                                                .size(14.0)
+                                                                .strong()
+                                                                .color(Color32::WHITE),
+                                                        );
+                                                        if !item.category.is_empty() {
+                                                            ui.label(
+                                                                RichText::new(&item.category)
+                                                                    .size(11.0)
+                                                                    .color(Color32::from_rgb(96, 165, 250)),
+                                                            );
+                                                        }
+                                                    });
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(egui::Align::Center),
+                                                        |ui| {
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new("Download & Apply")
+                                                                        .fill(accent)
+                                                                        .min_size(Vec2::new(125.0, 30.0))
+                                                                        .rounding(6.0),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                dl_req = Some((
+                                                                    item.mp4_url.clone(),
+                                                                    item.id.clone(),
+                                                                ));
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                        ui.add_space(6.0);
                                     }
                                 });
                                 if let Some((u, id)) = dl_req {

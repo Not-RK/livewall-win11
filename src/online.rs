@@ -1,13 +1,21 @@
-use crate::config::downloads_dir;
+use crate::config::{downloads_dir, thumbs_dir};
 use serde::Deserialize;
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone)]
+const CURATED_STORE_URL: &str =
+    "https://raw.githubusercontent.com/Not-RK/livewall-win11/main/store/store.json";
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct OnlineWallpaper {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub thumb_url: String,
+    #[serde(alias = "video_url")]
     pub mp4_url: String,
 }
 
@@ -38,7 +46,16 @@ struct ArchiveFile {
     format: Option<String>,
 }
 
-/// Fetches public looping MP4 wallpapers from Internet Archive's open JSON API.
+pub fn fetch_curated_store() -> Result<Vec<OnlineWallpaper>, String> {
+    let items: Vec<OnlineWallpaper> = ureq::get(CURATED_STORE_URL)
+        .set("User-Agent", "LiveWall-Win11/0.2")
+        .call()
+        .map_err(|e| format!("Store fetch error: {e}"))?
+        .into_json()
+        .map_err(|e| format!("Store JSON error: {e}"))?;
+    Ok(items)
+}
+
 pub fn search_online(query: &str) -> Result<Vec<OnlineWallpaper>, String> {
     let q = if query.trim().is_empty() {
         "abstract loop animation"
@@ -71,9 +88,12 @@ pub fn search_online(query: &str) -> Result<Vec<OnlineWallpaper>, String> {
                             "https://archive.org/download/{}/{}",
                             doc.identifier, mp4.name
                         );
+                        let thumb = format!("https://archive.org/services/img/{}", doc.identifier);
                         items.push(OnlineWallpaper {
                             id: doc.identifier.clone(),
                             title: doc.title.unwrap_or_else(|| doc.identifier.clone()),
+                            category: "Archive".to_string(),
+                            thumb_url: thumb,
                             mp4_url: dl,
                         });
                     }
@@ -82,6 +102,41 @@ pub fn search_online(query: &str) -> Result<Vec<OnlineWallpaper>, String> {
         }
     }
     Ok(items)
+}
+
+pub fn get_online_thumb_path(id: &str) -> PathBuf {
+    let safe: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(48)
+        .collect();
+    thumbs_dir().join(format!("online_{safe}.img"))
+}
+
+pub fn ensure_online_thumb_async(id: String, thumb_url: String) {
+    if thumb_url.is_empty() {
+        return;
+    }
+    let dest = get_online_thumb_path(&id);
+    if dest.exists() {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Ok(resp) = ureq::get(&thumb_url)
+            .set("User-Agent", "LiveWall-Win11/0.2")
+            .call()
+        {
+            let tmp = dest.with_extension("tmp");
+            if let Ok(mut file) = File::create(&tmp) {
+                let mut reader = resp.into_reader();
+                if io::copy(&mut reader, &mut file).is_ok() {
+                    let _ = std::fs::rename(&tmp, &dest);
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+    });
 }
 
 pub fn download_video(url: &str, name_hint: &str) -> Result<PathBuf, String> {
