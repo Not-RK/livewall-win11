@@ -53,7 +53,10 @@ impl NativeMediaPlayer {
 
             let notify: IMFMediaEngineNotify = MediaEngineNotify.into();
             let _ = attrs.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify);
-            let _ = attrs.SetUINT64(&MF_MEDIA_ENGINE_PLAYBACK_HWND, self.host_hwnd.0 as u64);
+            let _ = attrs.SetUINT64(
+                &MF_MEDIA_ENGINE_PLAYBACK_HWND,
+                self.host_hwnd.0 as usize as u64,
+            );
 
             let Ok(engine) = factory.CreateInstance(0, &attrs) else {
                 return;

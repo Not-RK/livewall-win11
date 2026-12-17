@@ -3,7 +3,7 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, EnumWindows, FindWindowExW, FindWindowW, GetSystemMetrics, SendMessageTimeoutW,
     SetParent, SetWindowPos, HWND_BOTTOM, SMTO_NORMAL, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_EX_NOACTIVATE,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
@@ -78,7 +78,7 @@ pub fn create_wallpaper_host(class_name: PCWSTR) -> Option<HWND> {
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
             class_name,
             w!("LiveWallHost"),
-            WS_POPUP | WS_VISIBLE | WS_CHILD,
+            WS_POPUP | WS_VISIBLE,
             x,
             y,
             w_px,
