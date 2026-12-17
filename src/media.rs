@@ -1,4 +1,4 @@
-use windows::core::{implement, w, BSTR, HSTRING};
+use windows::core::{implement, BSTR, HSTRING};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MFMediaEngineClassFactory, IMFMediaEngine, IMFMediaEngineClassFactory,
