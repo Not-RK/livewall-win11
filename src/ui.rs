@@ -2,8 +2,9 @@ use crate::config::{downloads_dir, set_startup, AppConfig};
 use crate::desktop::{enumerate_monitors, MonitorRect};
 use crate::ffmpeg::{self, CompressEvent, VideoStats};
 use crate::online::{
-    download_video, ensure_online_thumb_async, fetch_curated_store, fetch_motionbgs_page,
-    get_online_thumb_path, load_embedded_store, OnlineWallpaper,
+    download_video_with_progress, ensure_online_thumb_async, fetch_curated_store,
+    fetch_motionbgs_page, get_online_thumb_path, load_embedded_store, DownloadEvent,
+    OnlineWallpaper,
 };
 use crate::updater::{self, UpdateInfo, CURRENT_VERSION};
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
@@ -48,7 +49,15 @@ enum LibFilter {
 
 enum OnlineEvent {
     SearchDone(Result<Vec<OnlineWallpaper>, String>, bool),
-    DownloadDone(Result<String, String>, bool),
+}
+
+struct DownloadProgressState {
+    title: String,
+    downloaded: u64,
+    total: Option<u64>,
+    rx: Receiver<DownloadEvent>,
+    cancel: Arc<AtomicBool>,
+    apply_after: bool,
 }
 
 enum UpdateEvent {
@@ -151,6 +160,7 @@ struct LiveWallApp {
     online_rx: Option<Receiver<OnlineEvent>>,
     pending_compress_prompt: Option<(String, VideoStats)>,
     compress_state: Option<CompressProgressState>,
+    download_state: Option<DownloadProgressState>,
     available_update: Option<UpdateInfo>,
     update_busy: bool,
     update_rx: Option<Receiver<UpdateEvent>>,
@@ -194,6 +204,7 @@ impl LiveWallApp {
             online_rx: None,
             pending_compress_prompt: None,
             compress_state: None,
+            download_state: None,
             available_update: None,
             update_busy: false,
             update_rx: Some(urx),
@@ -339,13 +350,16 @@ impl LiveWallApp {
 
     fn start_online_download(&mut self, url: String, title: String, apply_after: bool) {
         let (tx, rx) = mpsc::channel();
-        self.online_rx = Some(rx);
-        self.online_busy = true;
+        let cancel = Arc::new(AtomicBool::new(false));
         self.downloading_id = Some(title.clone());
-        self.status_note = format!("Downloading '{title}'...");
-        std::thread::spawn(move || {
-            let res = download_video(&url, &title).map(|p| p.to_string_lossy().into_owned());
-            let _ = tx.send(OnlineEvent::DownloadDone(res, apply_after));
+        download_video_with_progress(url, title.clone(), tx, cancel.clone());
+        self.download_state = Some(DownloadProgressState {
+            title,
+            downloaded: 0,
+            total: None,
+            rx,
+            cancel,
+            apply_after,
         });
     }
 
@@ -453,38 +467,63 @@ impl eframe::App for LiveWallApp {
             }
         }
 
-        // Poll online events
-        if self.online_busy || self.update_busy {
+        // Poll online search events
+        if self.online_busy || self.update_busy || self.download_state.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
         if let Some(ref rx) = self.online_rx {
             if let Ok(ev) = rx.try_recv() {
                 self.online_busy = false;
-                self.downloading_id = None;
                 self.online_rx = None;
                 match ev {
                     OnlineEvent::SearchDone(Ok(items), append) => {
                         if append {
-                            self.online_items.extend(items);
+                            for item in items {
+                                if !self.online_items.iter().any(|x| x.id == item.id) {
+                                    self.online_items.push(item);
+                                }
+                            }
                         } else {
                             self.online_items = items;
                         }
                         self.status_note = format!("Loaded {} wallpaper(s)", self.online_items.len());
                     }
                     OnlineEvent::SearchDone(Err(e), _) => self.status_note = e,
-                    OnlineEvent::DownloadDone(Ok(path), apply_after) => {
-                        if apply_after {
-                            self.apply_wallpaper(path);
-                            self.tab = NavTab::Library;
-                        } else {
-                            self.config.add_recent(&path);
-                            ffmpeg::ensure_thumbnail_async(path.clone());
-                            self.config.save();
-                            self.status_note = "Saved to Downloaded".to_string();
-                        }
-                    }
-                    OnlineEvent::DownloadDone(Err(e), _) => self.status_note = e,
                 }
+            }
+        }
+
+        // Poll download progress events
+        let mut dl_finished: Option<(Result<String, String>, bool)> = None;
+        if let Some(ref mut ds) = self.download_state {
+            while let Ok(ev) = ds.rx.try_recv() {
+                match ev {
+                    DownloadEvent::Progress { downloaded, total } => {
+                        ds.downloaded = downloaded;
+                        ds.total = total;
+                    }
+                    DownloadEvent::Done(res) => {
+                        dl_finished = Some((res, ds.apply_after));
+                    }
+                }
+            }
+        }
+        if let Some((res, apply_after)) = dl_finished {
+            self.download_state = None;
+            self.downloading_id = None;
+            match res {
+                Ok(path) => {
+                    if apply_after {
+                        self.apply_wallpaper(path);
+                        self.tab = NavTab::Library;
+                    } else {
+                        self.config.add_recent(&path);
+                        ffmpeg::ensure_thumbnail_async(path.clone());
+                        self.config.save();
+                        self.status_note = "Saved to Downloaded".to_string();
+                    }
+                }
+                Err(e) => self.status_note = e,
             }
         }
 
@@ -807,6 +846,61 @@ impl LiveWallApp {
                 });
             if do_cancel {
                 cs.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+
+        if let Some(ref ds) = self.download_state {
+            let mut do_cancel = false;
+            egui::Window::new("Downloading Wallpaper...")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .frame(
+                    egui::Frame::window(&ctx.style())
+                        .fill(pal.card_bg)
+                        .stroke(Stroke::new(1.0, pal.accent))
+                        .rounding(14.0)
+                        .inner_margin(18.0),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(420.0);
+                    ui.label(RichText::new(&ds.title).size(13.5).strong().color(pal.text));
+                    ui.add_space(6.0);
+                    let dl_mb = ds.downloaded as f64 / (1024.0 * 1024.0);
+                    let (pct, info_txt) = if let Some(tot) = ds.total.filter(|&t| t > 0) {
+                        let tot_mb = tot as f64 / (1024.0 * 1024.0);
+                        let rem_mb = (tot.saturating_sub(ds.downloaded)) as f64 / (1024.0 * 1024.0);
+                        let p = (ds.downloaded as f32 / tot as f32).clamp(0.0, 1.0);
+                        (
+                            p,
+                            format!("{dl_mb:.2} MB / {tot_mb:.2} MB  ·  {rem_mb:.2} MB remaining"),
+                        )
+                    } else {
+                        (0.0, format!("{dl_mb:.2} MB downloaded..."))
+                    };
+                    ui.label(RichText::new(info_txt).size(12.5).color(pal.subtext));
+                    ui.add_space(10.0);
+                    ui.add(
+                        egui::ProgressBar::new(pct)
+                            .show_percentage()
+                            .animate(true)
+                            .desired_height(16.0)
+                            .rounding(8.0),
+                    );
+                    ui.add_space(12.0);
+                    if ui
+                        .add(
+                            egui::Button::new("Cancel Download")
+                                .rounding(8.0)
+                                .min_size(Vec2::new(140.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        do_cancel = true;
+                    }
+                });
+            if do_cancel {
+                ds.cancel.store(true, Ordering::Relaxed);
             }
         }
     }
@@ -1197,17 +1291,25 @@ impl LiveWallApp {
                     if ui
                         .add_enabled(
                             !self.online_busy,
-                            egui::Button::new(if self.online_busy { "Loading..." } else { "Load More Wallpapers" })
-                                .fill(pal.pill_bg)
-                                .min_size(Vec2::new(200.0, 32.0))
-                                .rounding(14.0),
+                            egui::Button::new(
+                                RichText::new(if self.online_busy {
+                                    "Loading more..."
+                                } else {
+                                    "Show More Wallpapers"
+                                })
+                                .color(Color32::WHITE)
+                                .strong(),
+                            )
+                            .fill(pal.accent)
+                            .min_size(Vec2::new(220.0, 34.0))
+                            .rounding(16.0),
                         )
                         .clicked()
                     {
                         load_more = true;
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(12.0);
             }
         });
         if load_more {

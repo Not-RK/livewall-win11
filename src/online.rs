@@ -2,10 +2,16 @@ use crate::config::{downloads_dir, thumbs_dir};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs::File;
-use std::io;
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
+
+pub enum DownloadEvent {
+    Progress { downloaded: u64, total: Option<u64> },
+    Done(Result<String, String>),
+}
 
 const CDN_STORE_URL: &str =
     "https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/store/store.json";
@@ -55,7 +61,7 @@ pub fn fetch_motionbgs_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
         if page <= 1 {
             "https://motionbgs.com/".to_string()
         } else {
-            format!("https://motionbgs.com/page/{page}/")
+            format!("https://motionbgs.com/?page={page}")
         }
     } else if page <= 1 {
         format!("https://motionbgs.com/search?q={}", q.replace(' ', "+"))
@@ -109,7 +115,7 @@ pub fn fetch_motionbgs_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
             mp4_url,
         });
 
-        if items.len() >= 18 {
+        if items.len() >= 30 {
             break;
         }
     }
@@ -149,36 +155,94 @@ pub fn ensure_online_thumb_async(id: String, thumb_url: String) {
     });
 }
 
-pub fn download_video(url: &str, name_hint: &str) -> Result<PathBuf, String> {
-    let safe: String = name_hint
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .take(48)
-        .collect();
-    let filename = if safe.is_empty() {
-        "online_wallpaper.mp4".to_string()
-    } else {
-        format!("{safe}.mp4")
-    };
-    let dest = downloads_dir().join(filename);
+pub fn download_video_with_progress(
+    url: String,
+    name_hint: String,
+    tx: mpsc::Sender<DownloadEvent>,
+    cancel: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let safe: String = name_hint
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .take(48)
+            .collect();
+        let filename = if safe.is_empty() {
+            "online_wallpaper.mp4".to_string()
+        } else {
+            format!("{safe}.mp4")
+        };
+        let dest = downloads_dir().join(filename);
+        let tmp = dest.with_extension("tmp.mp4");
 
-    let resp = match agent().get(url).call() {
-        Ok(r) => r,
-        Err(e) => {
-            if let Some(rest) = url.strip_prefix("https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/") {
-                let fallback = format!("https://github.com/Not-RK/livewall-win11/raw/main/{rest}");
-                agent()
-                    .get(&fallback)
-                    .call()
-                    .map_err(|e2| format!("Download failed: {e2}"))?
-            } else {
-                return Err(format!("Download failed: {e}"));
+        let resp = match agent().get(&url).call() {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(rest) = url.strip_prefix("https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/") {
+                    let fallback = format!("https://github.com/Not-RK/livewall-win11/raw/main/{rest}");
+                    match agent().get(&fallback).call() {
+                        Ok(r2) => r2,
+                        Err(e2) => {
+                            let _ = tx.send(DownloadEvent::Done(Err(format!("Download failed: {e2}"))));
+                            return;
+                        }
+                    }
+                } else {
+                    let _ = tx.send(DownloadEvent::Done(Err(format!("Download failed: {e}"))));
+                    return;
+                }
+            }
+        };
+
+        let total = resp
+            .header("Content-Length")
+            .and_then(|v| v.parse::<u64>().ok());
+
+        let mut reader = resp.into_reader();
+        let mut file = match File::create(&tmp) {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = tx.send(DownloadEvent::Done(Err(format!("File create failed: {e}"))));
+                return;
+            }
+        };
+
+        let mut buf = [0u8; 65536];
+        let mut downloaded: u64 = 0;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp);
+                let _ = tx.send(DownloadEvent::Done(Err("Download cancelled".to_string())));
+                return;
+            }
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = file.write_all(&buf[..n]) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&tmp);
+                        let _ = tx.send(DownloadEvent::Done(Err(format!("Write failed: {e}"))));
+                        return;
+                    }
+                    downloaded += n as u64;
+                    let _ = tx.send(DownloadEvent::Progress { downloaded, total });
+                }
+                Err(e) => {
+                    drop(file);
+                    let _ = std::fs::remove_file(&tmp);
+                    let _ = tx.send(DownloadEvent::Done(Err(format!("Download error: {e}"))));
+                    return;
+                }
             }
         }
-    };
 
-    let mut reader = resp.into_reader();
-    let mut file = File::create(&dest).map_err(|e| format!("File create failed: {e}"))?;
-    io::copy(&mut reader, &mut file).map_err(|e| format!("Write failed: {e}"))?;
-    Ok(dest)
+        drop(file);
+        if std::fs::rename(&tmp, &dest).is_ok() {
+            let _ = tx.send(DownloadEvent::Done(Ok(dest.to_string_lossy().into_owned())));
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+            let _ = tx.send(DownloadEvent::Done(Err("Failed to save file".to_string())));
+        }
+    });
 }
