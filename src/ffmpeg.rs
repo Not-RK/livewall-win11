@@ -20,6 +20,34 @@ pub enum CompressEvent {
     Done(Result<String, String>),
 }
 
+#[derive(Clone)]
+pub struct VideoStats {
+    pub height: u32,
+    pub size_mb: f64,
+    pub bitrate_mbps: f64,
+}
+
+pub fn probe_video_stats(input_path: &str) -> Option<VideoStats> {
+    let meta = fs::metadata(input_path).ok()?;
+    let size_mb = meta.len() as f64 / (1024.0 * 1024.0);
+    let height = probe_video_height(input_path).unwrap_or(1080);
+    let dur_secs = probe_duration_us(input_path).unwrap_or(0) as f64 / 1_000_000.0;
+    let bitrate_mbps = if dur_secs > 0.1 {
+        (meta.len() as f64 * 8.0) / (dur_secs * 1_000_000.0)
+    } else {
+        0.0
+    };
+    Some(VideoStats {
+        height,
+        size_mb,
+        bitrate_mbps,
+    })
+}
+
+pub fn needs_compression(s: &VideoStats) -> bool {
+    (s.height > 1080 && s.size_mb > 12.0) || (s.size_mb > 25.0 && s.bitrate_mbps > 8.0)
+}
+
 pub fn get_cached_path(input_path: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     input_path.hash(&mut hasher);

@@ -1,6 +1,6 @@
 use crate::config::{downloads_dir, set_startup, AppConfig};
 use crate::desktop::{enumerate_monitors, MonitorRect};
-use crate::ffmpeg::{self, CompressEvent};
+use crate::ffmpeg::{self, CompressEvent, VideoStats};
 use crate::online::{
     download_video, ensure_online_thumb_async, fetch_curated_store, fetch_motionbgs,
     get_online_thumb_path, OnlineWallpaper,
@@ -85,7 +85,7 @@ struct LiveWallApp {
     online_items: Vec<OnlineWallpaper>,
     online_busy: bool,
     online_rx: Option<Receiver<OnlineEvent>>,
-    pending_compress_prompt: Option<(String, u32)>,
+    pending_compress_prompt: Option<(String, VideoStats)>,
     compress_state: Option<CompressProgressState>,
     status_note: String,
 }
@@ -135,9 +135,9 @@ impl LiveWallApp {
             self.commit_apply_wallpaper(path);
             return;
         }
-        if let Some(h) = ffmpeg::probe_video_height(&path) {
-            if h > 1080 {
-                self.pending_compress_prompt = Some((path, h));
+        if let Some(stats) = ffmpeg::probe_video_stats(&path) {
+            if ffmpeg::needs_compression(&stats) {
+                self.pending_compress_prompt = Some((path, stats));
                 return;
             }
         }
@@ -343,8 +343,8 @@ impl eframe::App for LiveWallApp {
             }
         }
 
-        // Confirmation Modal before compressing >1080p video
-        if let Some((path, height)) = self.pending_compress_prompt.clone() {
+        // Confirmation Modal before compressing oversized/high-bitrate video
+        if let Some((path, stats)) = self.pending_compress_prompt.clone() {
             let mut action: Option<u8> = None;
             egui::Window::new("Optimize Video for Screen Size?")
                 .collapsible(false)
@@ -361,7 +361,8 @@ impl eframe::App for LiveWallApp {
                     ui.set_width(420.0);
                     ui.label(
                         RichText::new(format!(
-                            "This video is {height}p (larger than 1080p). Compressing it to your screen size saves RAM & iGPU power."
+                            "This video is {}p ({:.1} MB). Compressing it to 1080p saves RAM & iGPU power.",
+                            stats.height, stats.size_mb
                         ))
                         .size(13.0)
                         .color(Color32::from_rgb(229, 231, 235)),
