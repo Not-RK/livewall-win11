@@ -14,6 +14,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub recent_wallpapers: Vec<String>,
     #[serde(default)]
+    pub favorites: Vec<String>,
+    #[serde(default)]
     pub watched_folders: Vec<String>,
     #[serde(default)]
     pub per_monitor: bool,
@@ -23,6 +25,8 @@ pub struct AppConfig {
     pub active_shader: Option<String>,
     #[serde(default = "default_true")]
     pub shader_mouse_reactive: bool,
+    #[serde(default = "default_true")]
+    pub dark_mode: bool,
     pub auto_pause_fullscreen: bool,
     pub auto_pause_battery: bool,
     pub start_with_windows: bool,
@@ -34,11 +38,13 @@ impl Default for AppConfig {
         Self {
             wallpaper_path: None,
             recent_wallpapers: Vec::new(),
+            favorites: Vec::new(),
             watched_folders: Vec::new(),
             per_monitor: false,
             monitor_wallpapers: HashMap::new(),
             active_shader: None,
             shader_mouse_reactive: true,
+            dark_mode: true,
             auto_pause_fullscreen: true,
             auto_pause_battery: true,
             start_with_windows: false,
@@ -104,6 +110,23 @@ impl AppConfig {
         self.recent_wallpapers.retain(|p| !p.eq_ignore_ascii_case(path));
         self.recent_wallpapers.insert(0, path.to_string());
         self.recent_wallpapers.truncate(50);
+    }
+
+    pub fn is_favorite(&self, path: &str) -> bool {
+        self.favorites.iter().any(|p| p.eq_ignore_ascii_case(path))
+    }
+
+    pub fn toggle_favorite(&mut self, path: &str) {
+        if self.is_favorite(path) {
+            self.favorites.retain(|p| !p.eq_ignore_ascii_case(path));
+        } else {
+            self.favorites.push(path.to_string());
+        }
+    }
+
+    pub fn remove_wallpaper(&mut self, path: &str) {
+        self.recent_wallpapers.retain(|p| !p.eq_ignore_ascii_case(path));
+        self.favorites.retain(|p| !p.eq_ignore_ascii_case(path));
     }
 
     pub fn add_folder_and_scan(&mut self, folder: &Path) -> usize {
