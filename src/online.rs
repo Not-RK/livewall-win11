@@ -61,7 +61,7 @@ pub fn fetch_motionbgs_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
         if page <= 1 {
             "https://motionbgs.com/".to_string()
         } else {
-            format!("https://motionbgs.com/?page={page}")
+            format!("https://motionbgs.com/{page}/")
         }
     } else if page <= 1 {
         format!("https://motionbgs.com/search?q={}", q.replace(' ', "+"))
@@ -196,11 +196,9 @@ pub fn fetch_wallpaperwaves_page(query: &str, page: u32) -> Result<Vec<OnlineWal
 /// Fetches live wallpapers (.mp4 + .webp thumbs) from LivelyWallpaper.app.
 pub fn fetch_livelyapp_page(query: &str, page: u32) -> Result<Vec<OnlineWallpaper>, String> {
     let q = query.trim();
-    let url = if page <= 1 {
-        "https://livelywallpaper.app/live-wallpapers/".to_string()
-    } else {
-        format!("https://livelywallpaper.app/live-wallpapers/page/{page}/")
-    };
+    let cats = ["", "anime/", "cars/", "space/", "art-fantasy/", "games/", "nature/", "4k/"];
+    let idx = (page.saturating_sub(1) as usize).min(cats.len() - 1);
+    let url = format!("https://livelywallpaper.app/live-wallpapers/{}", cats[idx]);
 
     let html = agent()
         .get(&url)
