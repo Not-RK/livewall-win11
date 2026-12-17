@@ -17,12 +17,18 @@ pub const WM_UI_PLAY_PAUSE: u32 = 0x8000 + 20;
 pub const WM_UI_RELOAD_CONFIG: u32 = 0x8000 + 21;
 pub const WM_UI_APPLY_WALLPAPER: u32 = 0x8000 + 22;
 
-const SHADERS: [&str; 3] = ["Nebula Drift", "Synthwave Grid", "Aurora Pulse"];
+const SHADERS: [(&str, &str, Color32); 3] = [
+    ("Nebula Drift", "Deep-space glowing orbs · Mouse + Audio", Color32::from_rgb(59, 130, 246)),
+    ("Synthwave Grid", "Retro neon horizon · Mouse + Audio", Color32::from_rgb(236, 72, 153)),
+    ("Aurora Pulse", "Northern lights waves · Mouse + Audio", Color32::from_rgb(16, 185, 129)),
+];
 
-#[derive(PartialEq)]
-enum Tab {
+#[derive(PartialEq, Clone, Copy)]
+enum DockTab {
     Library,
-    Online,
+    Shaders,
+    Discover,
+    Settings,
 }
 
 enum OnlineEvent {
@@ -43,9 +49,9 @@ fn notify_daemon(msg: u32, wparam: usize) {
 pub fn run_ui() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("LiveWall — Windows 11 Live Wallpaper")
-            .with_inner_size([880.0, 640.0])
-            .with_min_inner_size([640.0, 480.0]),
+            .with_title("LiveWall")
+            .with_inner_size([920.0, 660.0])
+            .with_min_inner_size([680.0, 520.0]),
         ..Default::default()
     };
 
@@ -61,7 +67,7 @@ struct LiveWallApp {
     monitors: Vec<MonitorRect>,
     selected_monitor: usize,
     thumbs: HashMap<String, Option<TextureHandle>>,
-    tab: Tab,
+    tab: DockTab,
     search_query: String,
     direct_url: String,
     online_items: Vec<OnlineWallpaper>,
@@ -73,14 +79,15 @@ struct LiveWallApp {
 impl LiveWallApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(18, 20, 26);
-        visuals.window_fill = Color32::from_rgb(18, 20, 26);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(38, 42, 52);
-        visuals.widgets.inactive.rounding = Rounding::same(8.0);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(52, 58, 72);
-        visuals.widgets.hovered.rounding = Rounding::same(8.0);
+        let bg = Color32::from_rgb(14, 16, 21);
+        visuals.panel_fill = bg;
+        visuals.window_fill = bg;
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 34, 44);
+        visuals.widgets.inactive.rounding = Rounding::same(10.0);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(44, 50, 64);
+        visuals.widgets.hovered.rounding = Rounding::same(10.0);
         visuals.widgets.active.bg_fill = Color32::from_rgb(59, 130, 246);
-        visuals.widgets.active.rounding = Rounding::same(8.0);
+        visuals.widgets.active.rounding = Rounding::same(10.0);
         cc.egui_ctx.set_visuals(visuals);
 
         let config = AppConfig::load();
@@ -94,13 +101,13 @@ impl LiveWallApp {
             monitors,
             selected_monitor: 0,
             thumbs: HashMap::new(),
-            tab: Tab::Library,
+            tab: DockTab::Library,
             search_query: String::new(),
             direct_url: String::new(),
             online_items: Vec::new(),
             online_busy: false,
             online_rx: None,
-            status_note: "Native Windows Media Foundation · iGPU Accelerated".to_string(),
+            status_note: "1080p · iGPU Accelerated".to_string(),
         }
     }
 
@@ -123,7 +130,7 @@ impl LiveWallApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or(path);
-        self.status_note = format!("Applied: {name}");
+        self.status_note = format!("Active: {name}");
     }
 
     fn apply_shader(&mut self, name: &str) {
@@ -131,14 +138,14 @@ impl LiveWallApp {
         self.config.save();
         notify_daemon(WM_UI_RELOAD_CONFIG, 0);
         notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
-        self.status_note = format!("Active Shader: {name} (D3D11 Mouse + Audio Reactive)");
+        self.status_note = format!("Shader: {name} (D3D11)");
     }
 
     fn start_curated_store(&mut self) {
         let (tx, rx) = mpsc::channel();
         self.online_rx = Some(rx);
         self.online_busy = true;
-        self.status_note = "Loading LiveWall Curated Store...".to_string();
+        self.status_note = "Loading My Repo Store...".to_string();
         std::thread::spawn(move || {
             let res = fetch_curated_store();
             let _ = tx.send(OnlineEvent::SearchDone(res));
@@ -231,96 +238,40 @@ impl eframe::App for LiveWallApp {
                 self.online_rx = None;
                 match ev {
                     OnlineEvent::SearchDone(Ok(items)) => {
-                        self.status_note = format!("Found {} online MP4 wallpaper(s)", items.len());
+                        self.status_note = format!("Found {} wallpaper(s)", items.len());
                         self.online_items = items;
                     }
-                    OnlineEvent::SearchDone(Err(e)) => {
-                        self.status_note = e;
-                    }
+                    OnlineEvent::SearchDone(Err(e)) => self.status_note = e,
                     OnlineEvent::DownloadDone(Ok(path)) => {
                         self.apply_wallpaper(path);
-                        self.tab = Tab::Library;
+                        self.tab = DockTab::Library;
                     }
-                    OnlineEvent::DownloadDone(Err(e)) => {
-                        self.status_note = e;
-                    }
+                    OnlineEvent::DownloadDone(Err(e)) => self.status_note = e,
                 }
             }
         }
 
+        let bg_obsidian = Color32::from_rgb(14, 16, 21);
+        let card_bg = Color32::from_rgb(22, 25, 34);
+        let border_col = Color32::from_rgb(42, 47, 60);
         let accent = Color32::from_rgb(59, 130, 246);
-        let card_bg = Color32::from_rgb(28, 31, 40);
-        let border_col = Color32::from_rgb(46, 51, 64);
 
-        egui::TopBottomPanel::top("header")
-            .frame(
-                egui::Frame::none()
-                    .fill(Color32::from_rgb(22, 25, 32))
-                    .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
-            )
+        // Minimal Top Header
+        egui::TopBottomPanel::top("top_bar")
+            .frame(egui::Frame::none().fill(bg_obsidian).inner_margin(egui::Margin::symmetric(24.0, 12.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("LiveWall").size(22.0).strong().color(Color32::WHITE));
-                        ui.label(
-                            RichText::new("Windows 11 Native Video & D3D11 Shader Wallpaper")
-                                .size(12.0)
-                                .color(Color32::from_rgb(156, 163, 175)),
-                        );
-                    });
-
-                    ui.add_space(20.0);
-                    if ui
-                        .selectable_label(self.tab == Tab::Library, RichText::new("Library").size(14.0))
-                        .clicked()
-                    {
-                        self.tab = Tab::Library;
-                    }
-                    if ui
-                        .selectable_label(self.tab == Tab::Online, RichText::new("Online Discover").size(14.0))
-                        .clicked()
-                    {
-                        self.tab = Tab::Online;
-                        if self.online_items.is_empty() && !self.online_busy {
-                            self.start_online_search();
-                        }
-                    }
+                    ui.label(RichText::new("LiveWall").size(20.0).strong().color(Color32::WHITE));
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(&self.status_note).size(12.0).color(Color32::from_rgb(140, 150, 168)));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(
-                                    RichText::new("Clear Cache")
-                                        .color(Color32::from_rgb(229, 231, 235)),
-                                )
-                                .min_size(Vec2::new(100.0, 34.0))
-                                .rounding(8.0),
-                            )
-                            .clicked()
-                        {
-                            let n = ffmpeg::clear_cache();
-                            self.status_note = format!("Cleared {n} cached 1080p file(s)");
-                        }
-
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("Play / Pause").color(Color32::WHITE))
-                                    .min_size(Vec2::new(105.0, 34.0))
-                                    .rounding(8.0),
-                            )
-                            .clicked()
-                        {
-                            notify_daemon(WM_UI_PLAY_PAUSE, 0);
-                        }
-
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("+ Select Video").color(Color32::WHITE).strong(),
-                                )
-                                .fill(accent)
-                                .min_size(Vec2::new(130.0, 34.0))
-                                .rounding(8.0),
+                                egui::Button::new(RichText::new("+ Add Video").color(Color32::WHITE).strong())
+                                    .fill(accent)
+                                    .min_size(Vec2::new(114.0, 30.0))
+                                    .rounding(15.0),
                             )
                             .clicked()
                         {
@@ -335,453 +286,393 @@ impl eframe::App for LiveWallApp {
                 });
             });
 
-        egui::TopBottomPanel::bottom("footer")
-            .frame(
-                egui::Frame::none()
-                    .fill(Color32::from_rgb(22, 25, 32))
-                    .inner_margin(egui::Margin::symmetric(20.0, 10.0)),
-            )
+        // Floating Frosted-Glass Pill Dock (Bottom-Center)
+        egui::TopBottomPanel::bottom("floating_dock")
+            .frame(egui::Frame::none().fill(bg_obsidian).inner_margin(egui::Margin::symmetric(0.0, 12.0)))
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(&self.status_note)
-                        .size(12.0)
-                        .color(Color32::from_rgb(156, 163, 175)),
-                );
+                ui.vertical_centered(|ui| {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(26, 30, 40))
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(55, 62, 78)))
+                        .rounding(24.0)
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let tabs = [
+                                    (DockTab::Library, "Library"),
+                                    (DockTab::Shaders, "Shaders"),
+                                    (DockTab::Discover, "Discover"),
+                                    (DockTab::Settings, "Settings"),
+                                ];
+                                for (t, label) in tabs {
+                                    let active = self.tab == t;
+                                    let btn = egui::Button::new(
+                                        RichText::new(label)
+                                            .size(13.0)
+                                            .strong()
+                                            .color(if active { Color32::WHITE } else { Color32::from_rgb(165, 175, 190) }),
+                                    )
+                                    .fill(if active { accent } else { Color32::TRANSPARENT })
+                                    .min_size(Vec2::new(88.0, 32.0))
+                                    .rounding(18.0);
+                                    if ui.add(btn).clicked() {
+                                        self.tab = t;
+                                        if t == DockTab::Discover && self.online_items.is_empty() && !self.online_busy {
+                                            self.start_online_search();
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                });
             });
 
+        // Main Content Stage
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(Color32::from_rgb(18, 20, 26))
-                    .inner_margin(egui::Margin::same(18.0)),
-            )
-            .show(ctx, |ui| {
-                if self.tab == Tab::Online {
-                    egui::Frame::none()
-                        .fill(card_bg)
-                        .stroke(Stroke::new(1.0, border_col))
-                        .rounding(12.0)
-                        .inner_margin(14.0)
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Online Discover (MotionBGs 1080p + Curated Store)")
-                                    .size(15.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Sources:").size(12.0).color(Color32::from_rgb(156, 163, 175)));
-                                if ui
-                                    .add_enabled(
-                                        !self.online_busy,
-                                        egui::Button::new("Trending").fill(accent).rounding(12.0),
-                                    )
-                                    .clicked()
-                                {
-                                    self.search_query.clear();
-                                    self.start_online_search();
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !self.online_busy,
-                                        egui::Button::new("My Repo Store").rounding(12.0),
-                                    )
-                                    .clicked()
-                                {
-                                    self.start_curated_store();
-                                }
-                                let cats = [
-                                    ("Anime", "anime"),
-                                    ("Cyberpunk", "cyberpunk"),
-                                    ("Gaming", "gaming"),
-                                    ("Space", "space"),
-                                    ("Nature", "nature"),
-                                ];
-                                let mut picked_cat: Option<&str> = None;
-                                for (label, q) in cats {
+            .frame(egui::Frame::none().fill(bg_obsidian).inner_margin(egui::Margin::symmetric(24.0, 4.0)))
+            .show(ctx, |ui| match self.tab {
+                DockTab::Library => self.draw_library_stage(ctx, ui, card_bg, border_col, accent),
+                DockTab::Shaders => self.draw_shaders_tab(ui, card_bg, border_col, accent),
+                DockTab::Discover => self.draw_discover_tab(ctx, ui, card_bg, border_col, accent),
+                DockTab::Settings => self.draw_settings_tab(ui, card_bg, border_col),
+            });
+    }
+}
+
+impl LiveWallApp {
+    fn draw_library_stage(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        card_bg: Color32,
+        border_col: Color32,
+        accent: Color32,
+    ) {
+        // 1. Glowing Hero Stage
+        let hero_w = ui.available_width().min(660.0);
+        let hero_h = (hero_w * 9.0 / 16.0).min(290.0);
+
+        ui.vertical_centered(|ui| {
+            egui::Frame::none()
+                .fill(card_bg)
+                .stroke(Stroke::new(1.5, Color32::from_rgb(59, 130, 246)))
+                .rounding(14.0)
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.set_max_width(hero_w);
+                    let active_video = self.config.wallpaper_path.clone();
+                    let active_shader = self.config.active_shader.clone();
+
+                    if let Some(ref sname) = active_shader {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(hero_w - 16.0, hero_h - 46.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 10.0, Color32::from_rgb(30, 41, 78));
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            format!("Active Shader: {sname}"),
+                            egui::FontId::proportional(20.0),
+                            Color32::WHITE,
+                        );
+                    } else if let Some(ref vpath) = active_video {
+                        if let Some(tex) = self.get_or_load_thumb(ctx, vpath) {
+                            ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::new(hero_w - 16.0, hero_h - 46.0)).rounding(10.0));
+                        } else {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(hero_w - 16.0, hero_h - 46.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 10.0, Color32::from_rgb(20, 24, 34));
+                        }
+                    } else {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(hero_w - 16.0, hero_h - 46.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 10.0, Color32::from_rgb(20, 24, 34));
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "Click '+ Add Video' or open 'Discover' to set a Live Wallpaper",
+                            egui::FontId::proportional(15.0),
+                            Color32::from_rgb(156, 163, 175),
+                        );
+                    }
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let title = active_shader
+                            .clone()
+                            .or_else(|| {
+                                active_video.as_deref().and_then(|p| {
+                                    Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned())
+                                })
+                            })
+                            .unwrap_or_else(|| "No Active Wallpaper".to_string());
+
+                        ui.label(RichText::new("● ACTIVE · 1080p · iGPU").size(11.0).strong().color(Color32::from_rgb(52, 211, 153)));
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(title).size(13.0).strong().color(Color32::WHITE));
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new("Play / Pause").rounding(8.0).min_size(Vec2::new(96.0, 26.0)))
+                                .clicked()
+                            {
+                                notify_daemon(WM_UI_PLAY_PAUSE, 0);
+                            }
+                        });
+                    });
+                });
+        });
+
+        ui.add_space(14.0);
+        ui.label(RichText::new("Recent Filmstrip").size(14.0).strong().color(Color32::from_rgb(209, 213, 219)));
+        ui.add_space(8.0);
+
+        // 2. Horizontal Filmstrip Cards
+        if self.config.recent_wallpapers.is_empty() {
+            ui.label(RichText::new("Your saved wallpapers will appear here as a horizontal filmstrip.").color(Color32::from_rgb(140, 150, 168)));
+        } else {
+            let paths = self.config.recent_wallpapers.clone();
+            let mut to_apply: Option<String> = None;
+
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for path in &paths {
+                        let is_active = self.config.active_shader.is_none()
+                            && self.config.wallpaper_path.as_deref() == Some(path.as_str());
+                        let tex = self.get_or_load_thumb(ctx, path);
+                        let name = Path::new(path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.clone());
+
+                        egui::Frame::none()
+                            .fill(card_bg)
+                            .stroke(Stroke::new(if is_active { 1.5 } else { 1.0 }, if is_active { accent } else { border_col }))
+                            .rounding(10.0)
+                            .inner_margin(6.0)
+                            .show(ui, |ui| {
+                                ui.set_width(196.0);
+                                ui.vertical(|ui| {
+                                    if let Some(t) = tex {
+                                        let resp = ui.add(
+                                            egui::Image::new(&t)
+                                                .fit_to_exact_size(Vec2::new(184.0, 104.0))
+                                                .rounding(8.0)
+                                                .sense(egui::Sense::click()),
+                                        );
+                                        if resp.clicked() {
+                                            to_apply = Some(path.clone());
+                                        }
+                                    } else {
+                                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(184.0, 104.0), egui::Sense::click());
+                                        ui.painter().rect_filled(rect, 8.0, Color32::from_rgb(28, 32, 42));
+                                        if resp.clicked() {
+                                            to_apply = Some(path.clone());
+                                        }
+                                    }
+                                    ui.add_space(4.0);
                                     if ui
-                                        .add_enabled(!self.online_busy, egui::Button::new(label).rounding(12.0))
+                                        .add(
+                                            egui::Button::new(RichText::new(name).size(12.0).color(Color32::WHITE))
+                                                .fill(Color32::TRANSPARENT),
+                                        )
                                         .clicked()
                                     {
-                                        picked_cat = Some(q);
-                                    }
-                                }
-                                if let Some(q) = picked_cat {
-                                    self.search_query = q.to_string();
-                                    self.start_online_search();
-                                }
-                            });
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.search_query)
-                                        .desired_width(340.0)
-                                        .hint_text("Search e.g. cyberpunk, space, anime, nature"),
-                                );
-                                if ui
-                                    .add_enabled(
-                                        !self.online_busy,
-                                        egui::Button::new("Search").fill(accent).rounding(6.0),
-                                    )
-                                    .clicked()
-                                {
-                                    self.start_online_search();
-                                }
-                            });
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.direct_url)
-                                        .desired_width(340.0)
-                                        .hint_text("Or paste direct .mp4 / .webm URL"),
-                                );
-                                if ui
-                                    .add_enabled(
-                                        !self.online_busy && !self.direct_url.trim().is_empty(),
-                                        egui::Button::new("Download & Apply").rounding(6.0),
-                                    )
-                                    .clicked()
-                                {
-                                    let u = self.direct_url.trim().to_string();
-                                    self.start_online_download(u, "custom_url".to_string());
-                                }
-                            });
-                        });
-
-                    ui.add_space(12.0);
-                    egui::Frame::none()
-                        .fill(card_bg)
-                        .stroke(Stroke::new(1.0, border_col))
-                        .rounding(12.0)
-                        .inner_margin(14.0)
-                        .show(ui, |ui| {
-                            if self.online_busy {
-                                ui.label("Loading...");
-                            } else if self.online_items.is_empty() {
-                                ui.label("No results yet. Click Search above.");
-                            } else {
-                                let items_clone = self.online_items.clone();
-                                let mut dl_req: Option<(String, String)> = None;
-                                egui::ScrollArea::vertical().show(ui, |ui| {
-                                    for item in &items_clone {
-                                        let tex = self.get_or_load_online_thumb(
-                                            ctx,
-                                            &item.id,
-                                            &item.thumb_url,
-                                        );
-                                        egui::Frame::none()
-                                            .fill(Color32::from_rgb(36, 40, 50))
-                                            .stroke(Stroke::new(1.0, Color32::from_rgb(50, 55, 68)))
-                                            .rounding(8.0)
-                                            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    if let Some(t) = tex {
-                                                        ui.add(
-                                                            egui::Image::new(&t)
-                                                                .fit_to_exact_size(Vec2::new(112.0, 63.0))
-                                                                .rounding(6.0),
-                                                        );
-                                                    } else {
-                                                        let (rect, _) = ui.allocate_exact_size(
-                                                            Vec2::new(112.0, 63.0),
-                                                            egui::Sense::hover(),
-                                                        );
-                                                        ui.painter().rect_filled(
-                                                            rect,
-                                                            6.0,
-                                                            Color32::from_rgb(24, 27, 34),
-                                                        );
-                                                    }
-                                                    ui.add_space(10.0);
-                                                    ui.vertical(|ui| {
-                                                        ui.label(
-                                                            RichText::new(&item.title)
-                                                                .size(14.0)
-                                                                .strong()
-                                                                .color(Color32::WHITE),
-                                                        );
-                                                        if !item.category.is_empty() {
-                                                            ui.label(
-                                                                RichText::new(&item.category)
-                                                                    .size(11.0)
-                                                                    .color(Color32::from_rgb(96, 165, 250)),
-                                                            );
-                                                        }
-                                                    });
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(egui::Align::Center),
-                                                        |ui| {
-                                                            if ui
-                                                                .add(
-                                                                    egui::Button::new("Download & Apply")
-                                                                        .fill(accent)
-                                                                        .min_size(Vec2::new(125.0, 30.0))
-                                                                        .rounding(6.0),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                dl_req = Some((
-                                                                    item.mp4_url.clone(),
-                                                                    item.id.clone(),
-                                                                ));
-                                                            }
-                                                        },
-                                                    );
-                                                });
-                                            });
-                                        ui.add_space(6.0);
+                                        to_apply = Some(path.clone());
                                     }
                                 });
-                                if let Some((u, id)) = dl_req {
-                                    self.start_online_download(u, id);
-                                }
-                            }
-                        });
-                    return;
-                }
+                            });
+                        ui.add_space(10.0);
+                    }
+                });
+            });
 
-                // Settings + Multi-Monitor Card
+            if let Some(p) = to_apply {
+                self.apply_wallpaper(p);
+            }
+        }
+    }
+
+    fn draw_shaders_tab(&mut self, ui: &mut egui::Ui, card_bg: Color32, border_col: Color32, accent: Color32) {
+        ui.label(RichText::new("Interactive D3D11 GPU Shaders").size(18.0).strong().color(Color32::WHITE));
+        ui.label(RichText::new("Real-time HLSL shaders reacting to your mouse cursor and Windows audio.").size(12.0).color(Color32::from_rgb(156, 163, 175)));
+        ui.add_space(16.0);
+
+        let mut picked: Option<&str> = None;
+        ui.columns(3, |cols| {
+            for (i, (name, desc, tint)) in SHADERS.iter().enumerate() {
+                let active = self.config.active_shader.as_deref() == Some(*name);
                 egui::Frame::none()
                     .fill(card_bg)
-                    .stroke(Stroke::new(1.0, border_col))
+                    .stroke(Stroke::new(if active { 1.5 } else { 1.0 }, if active { accent } else { border_col }))
                     .rounding(12.0)
-                    .inner_margin(14.0)
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("Smart Auto-Pause, iGPU & Display Mode")
-                                .size(15.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                        ui.add_space(8.0);
-
-                        let mut changed = false;
-                        ui.columns(2, |cols| {
-                            changed |= toggle_row(
-                                &mut cols[0],
-                                "Pause on Fullscreen / Maximized",
-                                &mut self.config.auto_pause_fullscreen,
-                            );
-                            cols[0].add_space(6.0);
-                            changed |= toggle_row(
-                                &mut cols[0],
-                                "Smart 1080p iGPU Cache (FFmpeg)",
-                                &mut self.config.smart_downscale,
-                            );
-                            cols[0].add_space(6.0);
-                            if toggle_row(
-                                &mut cols[0],
-                                "Per-Monitor Independent Mode",
-                                &mut self.config.per_monitor,
-                            ) {
-                                changed = true;
-                                notify_daemon(WM_UI_RELOAD_CONFIG, 0);
-                                notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
-                            }
-
-                            changed |= toggle_row(
-                                &mut cols[1],
-                                "Pause on Battery / Power Saver",
-                                &mut self.config.auto_pause_battery,
-                            );
-                            cols[1].add_space(6.0);
-                            if toggle_row(
-                                &mut cols[1],
-                                "Start with Windows",
-                                &mut self.config.start_with_windows,
-                            ) {
-                                set_startup(self.config.start_with_windows);
-                                changed = true;
-                            }
-                            cols[1].add_space(6.0);
-                            if self.config.per_monitor && !self.monitors.is_empty() {
-                                cols[1].horizontal(|ui| {
-                                    ui.label(RichText::new("Target Display:").size(13.0));
-                                    for (idx, m) in self.monitors.iter().enumerate() {
-                                        let lbl = format!("Display {}", idx + 1);
-                                        if ui
-                                            .selectable_label(self.selected_monitor == idx, lbl)
-                                            .clicked()
-                                        {
-                                            self.selected_monitor = idx;
-                                        }
-                                        let _ = &m.name;
-                                    }
-                                });
-                            }
-                        });
-
-                        if changed {
-                            self.config.save();
-                            notify_daemon(WM_UI_RELOAD_CONFIG, 0);
+                    .inner_margin(12.0)
+                    .show(&mut cols[i], |ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 8.0, *tint);
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(*name).size(15.0).strong().color(Color32::WHITE));
+                        ui.label(RichText::new(*desc).size(12.0).color(Color32::from_rgb(156, 163, 175)));
+                        ui.add_space(10.0);
+                        if ui
+                            .add(
+                                egui::Button::new(if active { "Active" } else { "Apply Shader" })
+                                    .fill(if active { accent } else { Color32::from_rgb(38, 43, 56) })
+                                    .min_size(Vec2::new(ui.available_width(), 32.0))
+                                    .rounding(8.0),
+                            )
+                            .clicked()
+                        {
+                            picked = Some(*name);
                         }
                     });
+            }
+        });
+        if let Some(s) = picked {
+            self.apply_shader(s);
+        }
+    }
 
-                ui.add_space(12.0);
+    fn draw_discover_tab(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        card_bg: Color32,
+        border_col: Color32,
+        accent: Color32,
+    ) {
+        egui::Frame::none()
+            .fill(card_bg)
+            .stroke(Stroke::new(1.0, border_col))
+            .rounding(12.0)
+            .inner_margin(12.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!self.online_busy, egui::Button::new("Trending").fill(accent).rounding(12.0)).clicked() {
+                        self.search_query.clear();
+                        self.start_online_search();
+                    }
+                    if ui.add_enabled(!self.online_busy, egui::Button::new("My Repo Store").rounding(12.0)).clicked() {
+                        self.start_curated_store();
+                    }
+                    for (lbl, q) in [("Anime", "anime"), ("Cyberpunk", "cyberpunk"), ("Gaming", "gaming"), ("Space", "space"), ("Nature", "nature")] {
+                        if ui.add_enabled(!self.online_busy, egui::Button::new(lbl).rounding(12.0)).clicked() {
+                            self.search_query = q.to_string();
+                            self.start_online_search();
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.search_query).desired_width(280.0).hint_text("Search MotionBGs..."));
+                    if ui.add_enabled(!self.online_busy, egui::Button::new("Search").fill(accent).rounding(8.0)).clicked() {
+                        self.start_online_search();
+                    }
+                    ui.add_space(12.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(240.0).hint_text("Paste direct .mp4 URL"));
+                    if ui
+                        .add_enabled(!self.online_busy && !self.direct_url.trim().is_empty(), egui::Button::new("Download").rounding(8.0))
+                        .clicked()
+                    {
+                        let u = self.direct_url.trim().to_string();
+                        self.start_online_download(u, "custom_url".to_string());
+                    }
+                });
+            });
 
-                // Interactive Shaders Card
+        ui.add_space(10.0);
+        if self.online_busy {
+            ui.label("Loading wallpapers...");
+            return;
+        }
+
+        let items_clone = self.online_items.clone();
+        let mut dl_req: Option<(String, String)> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for item in &items_clone {
+                let tex = self.get_or_load_online_thumb(ctx, &item.id, &item.thumb_url);
                 egui::Frame::none()
                     .fill(card_bg)
                     .stroke(Stroke::new(1.0, border_col))
-                    .rounding(12.0)
-                    .inner_margin(14.0)
+                    .rounding(10.0)
+                    .inner_margin(10.0)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("Interactive D3D11 Shaders (Mouse + Audio Reactive)")
-                                    .size(14.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
+                            if let Some(t) = tex {
+                                ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::new(128.0, 72.0)).rounding(8.0));
+                            } else {
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(128.0, 72.0), egui::Sense::hover());
+                                ui.painter().rect_filled(rect, 8.0, Color32::from_rgb(28, 32, 42));
+                            }
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&item.title).size(14.0).strong().color(Color32::WHITE));
+                                ui.label(RichText::new(&item.category).size(11.0).color(Color32::from_rgb(96, 165, 250)));
+                            });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let mut picked_shader: Option<&str> = None;
-                                for s in SHADERS.iter().rev() {
-                                    let active = self.config.active_shader.as_deref() == Some(*s);
-                                    let btn = egui::Button::new(
-                                        RichText::new(*s).size(12.0).color(Color32::WHITE),
-                                    )
-                                    .fill(if active {
-                                        accent
-                                    } else {
-                                        Color32::from_rgb(42, 47, 60)
-                                    })
-                                    .rounding(6.0);
-                                    if ui.add(btn).clicked() {
-                                        picked_shader = Some(*s);
-                                    }
-                                }
-                                if let Some(s) = picked_shader {
-                                    self.apply_shader(s);
+                                if ui
+                                    .add(egui::Button::new("Download & Apply").fill(accent).min_size(Vec2::new(130.0, 32.0)).rounding(8.0))
+                                    .clicked()
+                                {
+                                    dl_req = Some((item.mp4_url.clone(), item.id.clone()));
                                 }
                             });
                         });
                     });
+                ui.add_space(6.0);
+            }
+        });
+        if let Some((u, id)) = dl_req {
+            self.start_online_download(u, id);
+        }
+    }
 
+    fn draw_settings_tab(&mut self, ui: &mut egui::Ui, card_bg: Color32, border_col: Color32) {
+        egui::Frame::none()
+            .fill(card_bg)
+            .stroke(Stroke::new(1.0, border_col))
+            .rounding(12.0)
+            .inner_margin(18.0)
+            .show(ui, |ui| {
+                ui.label(RichText::new("Playback, Power & Multi-Monitor").size(16.0).strong().color(Color32::WHITE));
                 ui.add_space(12.0);
 
-                // Wallpaper Library Card with Thumbnails
-                egui::Frame::none()
-                    .fill(card_bg)
-                    .stroke(Stroke::new(1.0, border_col))
-                    .rounding(12.0)
-                    .inner_margin(14.0)
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("Wallpaper Library")
-                                .size(15.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                        ui.add_space(8.0);
+                let mut changed = false;
+                changed |= toggle_row(ui, "Auto-Pause on Fullscreen / Maximized Apps", &mut self.config.auto_pause_fullscreen);
+                ui.add_space(8.0);
+                changed |= toggle_row(ui, "Auto-Pause on Battery / Power Saver", &mut self.config.auto_pause_battery);
+                ui.add_space(8.0);
+                changed |= toggle_row(ui, "Smart 1080p iGPU Auto-Optimize (FFmpeg)", &mut self.config.smart_downscale);
+                ui.add_space(8.0);
+                if toggle_row(ui, "Per-Monitor Independent Mode", &mut self.config.per_monitor) {
+                    changed = true;
+                    notify_daemon(WM_UI_RELOAD_CONFIG, 0);
+                    notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
+                }
+                ui.add_space(8.0);
+                if toggle_row(ui, "Start with Windows", &mut self.config.start_with_windows) {
+                    set_startup(self.config.start_with_windows);
+                    changed = true;
+                }
 
-                        if self.config.recent_wallpapers.is_empty() {
-                            ui.label(
-                                RichText::new("No videos yet. Click '+ Select Video' or 'Online Discover'.")
-                                    .color(Color32::from_rgb(156, 163, 175)),
-                            );
-                        } else {
-                            let paths = self.config.recent_wallpapers.clone();
-                            let mut to_apply: Option<String> = None;
-
-                            egui::ScrollArea::vertical().show(ui, |ui| {
-                                for path in &paths {
-                                    let is_active = self.config.active_shader.is_none()
-                                        && self.config.wallpaper_path.as_deref()
-                                            == Some(path.as_str());
-                                    let item_bg = if is_active {
-                                        Color32::from_rgb(35, 48, 72)
-                                    } else {
-                                        Color32::from_rgb(36, 40, 50)
-                                    };
-                                    let item_stroke = if is_active {
-                                        Stroke::new(1.0, accent)
-                                    } else {
-                                        Stroke::new(1.0, Color32::from_rgb(50, 55, 68))
-                                    };
-
-                                    let tex = self.get_or_load_thumb(ctx, path);
-
-                                    egui::Frame::none()
-                                        .fill(item_bg)
-                                        .stroke(item_stroke)
-                                        .rounding(8.0)
-                                        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                if let Some(t) = tex {
-                                                    ui.add(
-                                                        egui::Image::new(&t)
-                                                            .fit_to_exact_size(Vec2::new(96.0, 54.0))
-                                                            .rounding(6.0),
-                                                    );
-                                                } else {
-                                                    let (rect, _) = ui.allocate_exact_size(
-                                                        Vec2::new(96.0, 54.0),
-                                                        egui::Sense::hover(),
-                                                    );
-                                                    ui.painter().rect_filled(
-                                                        rect,
-                                                        6.0,
-                                                        Color32::from_rgb(24, 27, 34),
-                                                    );
-                                                }
-                                                ui.add_space(10.0);
-
-                                                let name = Path::new(path)
-                                                    .file_name()
-                                                    .map(|n| n.to_string_lossy().into_owned())
-                                                    .unwrap_or_else(|| path.clone());
-                                                ui.vertical(|ui| {
-                                                    ui.label(
-                                                        RichText::new(name)
-                                                            .size(14.0)
-                                                            .strong()
-                                                            .color(Color32::WHITE),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(path)
-                                                            .size(11.0)
-                                                            .color(Color32::from_rgb(148, 163, 184)),
-                                                    );
-                                                });
-
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
-                                                    |ui| {
-                                                        if is_active {
-                                                            ui.label(
-                                                                RichText::new("ACTIVE")
-                                                                    .size(11.0)
-                                                                    .strong()
-                                                                    .color(Color32::from_rgb(
-                                                                        96, 165, 250,
-                                                                    )),
-                                                            );
-                                                        } else if ui
-                                                            .add(
-                                                                egui::Button::new("Apply")
-                                                                    .min_size(Vec2::new(72.0, 28.0))
-                                                                    .rounding(6.0),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            to_apply = Some(path.clone());
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                        });
-                                    ui.add_space(6.0);
-                                }
-                            });
-
-                            if let Some(p) = to_apply {
-                                self.apply_wallpaper(p);
+                if self.config.per_monitor && !self.monitors.is_empty() {
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Target Display:").size(13.0));
+                        for (idx, _m) in self.monitors.iter().enumerate() {
+                            if ui.selectable_label(self.selected_monitor == idx, format!("Display {}", idx + 1)).clicked() {
+                                self.selected_monitor = idx;
                             }
                         }
                     });
+                }
+
+                if changed {
+                    self.config.save();
+                    notify_daemon(WM_UI_RELOAD_CONFIG, 0);
+                }
+
+                ui.add_space(16.0);
+                if ui.add(egui::Button::new("Clear 1080p Cache").rounding(8.0).min_size(Vec2::new(150.0, 32.0))).clicked() {
+                    let n = ffmpeg::clear_cache();
+                    self.status_note = format!("Cleared {n} cached 1080p file(s)");
+                }
             });
     }
 }
@@ -792,7 +683,7 @@ fn toggle_row(ui: &mut egui::Ui, label: &str, value: &mut bool) -> bool {
         if toggle_switch(ui, value).clicked() {
             changed = true;
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.label(RichText::new(label).size(13.0).color(Color32::from_rgb(229, 231, 235)));
     });
     changed
@@ -807,19 +698,11 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     }
     if ui.is_rect_visible(rect) {
         let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
-        let bg = if *on {
-            Color32::from_rgb(59, 130, 246)
-        } else {
-            Color32::from_rgb(65, 71, 86)
-        };
+        let bg = if *on { Color32::from_rgb(59, 130, 246) } else { Color32::from_rgb(65, 71, 86) };
         let radius = rect.height() / 2.0;
         ui.painter().rect_filled(rect, radius, bg);
         let circle_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
-        ui.painter().circle_filled(
-            egui::pos2(circle_x, rect.center().y),
-            radius - 2.5,
-            Color32::WHITE,
-        );
+        ui.painter().circle_filled(egui::pos2(circle_x, rect.center().y), radius - 2.5, Color32::WHITE);
     }
     response
 }
