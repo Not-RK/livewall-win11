@@ -5,6 +5,7 @@ use crate::online::{
     download_video, ensure_online_thumb_async, fetch_curated_store, fetch_motionbgs,
     get_online_thumb_path, OnlineWallpaper,
 };
+use crate::updater::{self, UpdateInfo, CURRENT_VERSION};
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
 use std::collections::HashMap;
 use std::path::Path;
@@ -48,6 +49,11 @@ enum LibFilter {
 enum OnlineEvent {
     SearchDone(Result<Vec<OnlineWallpaper>, String>),
     DownloadDone(Result<String, String>, bool),
+}
+
+enum UpdateEvent {
+    Checked(Result<Option<UpdateInfo>, String>),
+    Installed(Result<(), String>),
 }
 
 struct CompressProgressState {
@@ -141,6 +147,10 @@ struct LiveWallApp {
     online_rx: Option<Receiver<OnlineEvent>>,
     pending_compress_prompt: Option<(String, VideoStats)>,
     compress_state: Option<CompressProgressState>,
+    available_update: Option<UpdateInfo>,
+    update_busy: bool,
+    update_rx: Option<Receiver<UpdateEvent>>,
+    update_msg: String,
     status_note: String,
 }
 
@@ -155,6 +165,11 @@ impl LiveWallApp {
         }
         apply_visuals(&cc.egui_ctx, config.dark_mode);
         let monitors = enumerate_monitors();
+
+        let (utx, urx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = utx.send(UpdateEvent::Checked(updater::check_for_update()));
+        });
 
         Self {
             config,
@@ -171,6 +186,10 @@ impl LiveWallApp {
             online_rx: None,
             pending_compress_prompt: None,
             compress_state: None,
+            available_update: None,
+            update_busy: false,
+            update_rx: Some(urx),
+            update_msg: format!("Version v{CURRENT_VERSION}"),
             status_note: "Media Foundation · iGPU".to_string(),
         }
     }
@@ -242,6 +261,26 @@ impl LiveWallApp {
         notify_daemon(WM_UI_RELOAD_CONFIG, 0);
         notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
         self.status_note = format!("D3D11 Shader · {name}");
+    }
+
+    fn start_update_check(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        self.update_busy = true;
+        self.update_msg = "Checking GitHub Releases...".to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send(UpdateEvent::Checked(updater::check_for_update()));
+        });
+    }
+
+    fn start_update_install(&mut self, url: String) {
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        self.update_busy = true;
+        self.update_msg = "Downloading & installing update...".to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send(UpdateEvent::Installed(updater::download_and_install_update(&url)));
+        });
     }
 
     fn start_curated_store(&mut self) {
@@ -364,6 +403,28 @@ impl eframe::App for LiveWallApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let pal = Palette::from_mode(self.config.dark_mode);
 
+        // Poll update events
+        if let Some(ref rx) = self.update_rx {
+            if let Ok(ev) = rx.try_recv() {
+                self.update_busy = false;
+                self.update_rx = None;
+                match ev {
+                    UpdateEvent::Checked(Ok(Some(info))) => {
+                        self.update_msg = format!("New update {} available!", info.version);
+                        self.available_update = Some(info);
+                    }
+                    UpdateEvent::Checked(Ok(None)) => {
+                        self.update_msg = format!("You are up to date (v{CURRENT_VERSION})");
+                    }
+                    UpdateEvent::Checked(Err(e)) => self.update_msg = e,
+                    UpdateEvent::Installed(Ok(())) => {
+                        std::process::exit(0);
+                    }
+                    UpdateEvent::Installed(Err(e)) => self.update_msg = e,
+                }
+            }
+        }
+
         // Poll online events
         if let Some(ref rx) = self.online_rx {
             if let Ok(ev) = rx.try_recv() {
@@ -427,6 +488,25 @@ impl eframe::App for LiveWallApp {
                             .size(12.5)
                             .color(pal.subtext),
                     );
+                    if let Some(upd) = self.available_update.clone() {
+                        ui.add_space(10.0);
+                        if ui
+                            .add_enabled(
+                                !self.update_busy,
+                                egui::Button::new(
+                                    RichText::new(format!("Update to {} Available!", upd.version))
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(16, 185, 129))
+                                .rounding(14.0),
+                            )
+                            .clicked()
+                        {
+                            self.start_update_install(upd.setup_url);
+                        }
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
@@ -1082,10 +1162,37 @@ impl LiveWallApp {
                 }
 
                 ui.add_space(16.0);
-                if ui.add(egui::Button::new("Clear 1080p Cache").fill(pal.pill_bg).rounding(10.0).min_size(Vec2::new(150.0, 32.0))).clicked() {
-                    let n = ffmpeg::clear_cache();
-                    self.status_note = format!("Cleared {n} cached file(s)");
-                }
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new("Clear 1080p Cache").fill(pal.pill_bg).rounding(10.0).min_size(Vec2::new(150.0, 32.0))).clicked() {
+                        let n = ffmpeg::clear_cache();
+                        self.status_note = format!("Cleared {n} cached file(s)");
+                    }
+                    ui.add_space(10.0);
+                    if ui
+                        .add_enabled(
+                            !self.update_busy,
+                            egui::Button::new("Check for Updates").fill(pal.pill_bg).rounding(10.0).min_size(Vec2::new(140.0, 32.0)),
+                        )
+                        .clicked()
+                    {
+                        self.start_update_check();
+                    }
+                    if let Some(upd) = self.available_update.clone() {
+                        if ui
+                            .add_enabled(
+                                !self.update_busy,
+                                egui::Button::new(RichText::new(format!("Install {}", upd.version)).color(Color32::WHITE))
+                                    .fill(Color32::from_rgb(16, 185, 129))
+                                    .rounding(10.0)
+                                    .min_size(Vec2::new(120.0, 32.0)),
+                            )
+                            .clicked()
+                        {
+                            self.start_update_install(upd.setup_url);
+                        }
+                    }
+                    ui.label(RichText::new(&self.update_msg).size(12.0).color(pal.subtext));
+                });
             });
     }
 }
