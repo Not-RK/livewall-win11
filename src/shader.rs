@@ -15,7 +15,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_MODE_DESC, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGISwapChain, DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGISwapChain, DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
@@ -310,7 +311,7 @@ unsafe fn render_frame(st: &mut D3DState) {
     st.context.PSSetShader(&st.ps, None);
     st.context.PSSetConstantBuffers(0, Some(&[Some(st.cb.clone())]));
     st.context.Draw(3, 0);
-    let _ = st.swap_chain.Present(1, 0);
+    let _ = st.swap_chain.Present(1, DXGI_PRESENT(0));
 }
 
 unsafe extern "system" fn shader_wnd_proc(
