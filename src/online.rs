@@ -42,13 +42,19 @@ pub struct OnlineWallpaper {
 }
 
 pub fn load_embedded_store() -> Vec<OnlineWallpaper> {
-    serde_json::from_str::<Vec<OnlineWallpaper>>(EMBEDDED_STORE_JSON).unwrap_or_default()
+    let s = EMBEDDED_STORE_JSON.trim_start_matches('\u{feff}');
+    serde_json::from_str::<Vec<OnlineWallpaper>>(s).unwrap_or_default()
 }
 
 pub fn fetch_curated_store() -> Result<Vec<OnlineWallpaper>, String> {
     if let Ok(resp) = agent().get(CDN_STORE_URL).call() {
-        if let Ok(items) = resp.into_json::<Vec<OnlineWallpaper>>() {
-            return Ok(items);
+        if let Ok(text) = resp.into_string() {
+            let s = text.trim_start_matches('\u{feff}');
+            if let Ok(items) = serde_json::from_str::<Vec<OnlineWallpaper>>(s) {
+                if !items.is_empty() {
+                    return Ok(items);
+                }
+            }
         }
     }
     Ok(load_embedded_store())
