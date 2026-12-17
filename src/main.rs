@@ -7,6 +7,7 @@ mod ffmpeg;
 mod media;
 
 use config::{set_startup, AppConfig};
+use ffmpeg::WM_CACHE_READY;
 use media::NativeMediaPlayer;
 use std::cell::RefCell;
 use windows::core::{w, PCWSTR};
@@ -31,7 +32,8 @@ const IDM_PLAY_PAUSE: usize = 1002;
 const IDM_AUTOPAUSE_FS: usize = 1003;
 const IDM_AUTOPAUSE_BAT: usize = 1004;
 const IDM_STARTUP: usize = 1005;
-const IDM_EXIT: usize = 1006;
+const IDM_CLEAR_CACHE: usize = 1006;
+const IDM_EXIT: usize = 1007;
 
 struct AppState {
     config: AppConfig,
@@ -42,6 +44,18 @@ struct AppState {
 
 thread_local! {
     static STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
+}
+
+fn play_with_instant_cache(st: &mut AppState, orig_path: &str, tray_hwnd: HWND) {
+    let cached = ffmpeg::get_cached_path(orig_path);
+    if cached.exists() {
+        st.player.start(&cached.to_string_lossy());
+    } else {
+        st.player.start(orig_path);
+        if st.config.smart_downscale {
+            ffmpeg::prepare_video_async(orig_path.to_string(), tray_hwnd.0 as isize);
+        }
+    }
 }
 
 fn main() {
@@ -86,19 +100,19 @@ fn main() {
             desktop::create_wallpaper_host(host_class).expect("Failed to create host window");
 
         let config = AppConfig::load();
-        let mut player = NativeMediaPlayer::new(host_hwnd);
-        if let Some(ref path) = config.wallpaper_path {
-            let ready_path = ffmpeg::prepare_video_for_igpu(path, config.smart_downscale);
-            player.start(&ready_path);
-        }
+        let player = NativeMediaPlayer::new(host_hwnd);
 
         STATE.with(|s| {
-            *s.borrow_mut() = Some(AppState {
-                config,
+            let mut app = AppState {
+                config: config.clone(),
                 player,
                 host_hwnd,
                 was_auto_paused: false,
-            });
+            };
+            if let Some(ref path) = config.wallpaper_path {
+                play_with_instant_cache(&mut app, path, tray_hwnd);
+            }
+            *s.borrow_mut() = Some(app);
         });
 
         add_tray_icon(tray_hwnd);
@@ -164,6 +178,22 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_CACHE_READY => {
+            if lparam.0 != 0 {
+                let orig_path = Box::from_raw(lparam.0 as *mut String);
+                STATE.with(|s| {
+                    if let Some(ref mut st) = *s.borrow_mut() {
+                        if st.config.wallpaper_path.as_deref() == Some(orig_path.as_str()) {
+                            let cached = ffmpeg::get_cached_path(&orig_path);
+                            if cached.exists() {
+                                st.player.start(&cached.to_string_lossy());
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_AUTOPAUSE => {
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
@@ -220,6 +250,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let _ = AppendMenuW(hmenu, MF_STRING | fs_flag, IDM_AUTOPAUSE_FS, w!("Auto-Pause on Fullscreen"));
     let _ = AppendMenuW(hmenu, MF_STRING | bat_flag, IDM_AUTOPAUSE_BAT, w!("Auto-Pause on Battery"));
     let _ = AppendMenuW(hmenu, MF_STRING | start_flag, IDM_STARTUP, w!("Start with Windows"));
+    let _ = AppendMenuW(hmenu, MF_STRING, IDM_CLEAR_CACHE, w!("Clear 1080p Cache"));
     let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(hmenu, MF_STRING, IDM_EXIT, w!("Exit"));
 
@@ -242,9 +273,7 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                     if let Some(ref mut st) = *s.borrow_mut() {
                         st.config.wallpaper_path = Some(path_str.clone());
                         st.config.save();
-                        let ready =
-                            ffmpeg::prepare_video_for_igpu(&path_str, st.config.smart_downscale);
-                        st.player.start(&ready);
+                        play_with_instant_cache(st, &path_str, hwnd);
                     }
                 });
             }
@@ -281,6 +310,9 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                 }
             });
         }
+        IDM_CLEAR_CACHE => {
+            let _ = ffmpeg::clear_cache();
+        }
         IDM_EXIT => {
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
@@ -288,7 +320,6 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                 }
             });
             PostQuitMessage(0);
-            let _ = hwnd;
         }
         _ => {}
     }

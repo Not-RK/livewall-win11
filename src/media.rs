@@ -1,3 +1,4 @@
+use std::path::Path;
 use windows::core::{implement, BSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Media::MediaFoundation::{
@@ -37,22 +38,25 @@ impl NativeMediaPlayer {
         }
     }
 
-    pub fn start(&mut self, video_path: &str) {
-        self.stop();
+    /// Safe-swap: builds and starts the new MediaEngine before shutting down the old one.
+    pub fn start(&mut self, video_path: &str) -> bool {
+        if !Path::new(video_path).exists() {
+            return false;
+        }
 
         unsafe {
             let Ok(factory): Result<IMFMediaEngineClassFactory, _> =
                 CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)
             else {
-                return;
+                return false;
             };
 
             let mut attrs: Option<IMFAttributes> = None;
             if MFCreateAttributes(&mut attrs, 2).is_err() {
-                return;
+                return false;
             }
             let Some(attrs) = attrs else {
-                return;
+                return false;
             };
 
             let notify: IMFMediaEngineNotify = MediaEngineNotify.into();
@@ -62,20 +66,27 @@ impl NativeMediaPlayer {
                 self.host_hwnd.0 as usize as u64,
             );
 
-            let Ok(engine) = factory.CreateInstance(0, &attrs) else {
-                return;
+            let Ok(new_engine) = factory.CreateInstance(0, &attrs) else {
+                return false;
             };
 
-            let _ = engine.SetLoop(true);
-            let _ = engine.SetMuted(true);
+            let _ = new_engine.SetLoop(true);
+            let _ = new_engine.SetMuted(true);
 
             let url = format!("file:///{}", video_path.replace('\\', "/"));
             let bstr = BSTR::from(&url);
-            let _ = engine.SetSource(&bstr);
-            let _ = engine.Play();
+            if new_engine.SetSource(&bstr).is_err() || new_engine.Play().is_err() {
+                let _ = new_engine.Shutdown();
+                return false;
+            }
+
+            if let Some(old_engine) = self.engine.take() {
+                let _ = old_engine.Shutdown();
+            }
 
             self.is_paused = false;
-            self.engine = Some(engine);
+            self.engine = Some(new_engine);
+            true
         }
     }
 
