@@ -662,10 +662,8 @@ impl LiveWallApp {
                         .size(12.0)
                         .color(Color32::from_rgb(130, 140, 158)),
                 );
-            } else {
-                to_apply = to_apply.or_else(|| {
-                    self.draw_card_row(ctx, ui, "row_my_added", &my_added, false, card_bg, border_col, accent)
-                });
+            } else if to_apply.is_none() {
+                to_apply = self.draw_card_row(ctx, ui, "row_my_added", &my_added, false, card_bg, border_col, accent);
             }
 
             ui.add_space(14.0);
@@ -686,10 +684,8 @@ impl LiveWallApp {
                         .size(12.0)
                         .color(Color32::from_rgb(130, 140, 158)),
                 );
-            } else {
-                to_apply = to_apply.or_else(|| {
-                    self.draw_card_row(ctx, ui, "row_downloaded", &downloaded, true, card_bg, border_col, accent)
-                });
+            } else if to_apply.is_none() {
+                to_apply = self.draw_card_row(ctx, ui, "row_downloaded", &downloaded, true, card_bg, border_col, accent);
             }
         });
 
