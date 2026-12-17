@@ -1,7 +1,7 @@
-use windows::core::{implement, BSTR, HSTRING};
+use windows::core::{implement, BSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Media::MediaFoundation::{
-    CLSID_MFMediaEngineClassFactory, IMFMediaEngine, IMFMediaEngineClassFactory,
+    CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFMediaEngine, IMFMediaEngineClassFactory,
     IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MFCreateAttributes, MFStartup,
     MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_PLAYBACK_HWND, MF_VERSION,
 };
@@ -47,7 +47,11 @@ impl NativeMediaPlayer {
                 return;
             };
 
-            let Ok(attrs) = MFCreateAttributes(2) else {
+            let mut attrs: Option<IMFAttributes> = None;
+            if MFCreateAttributes(&mut attrs, 2).is_err() {
+                return;
+            }
+            let Some(attrs) = attrs else {
                 return;
             };
 
@@ -66,7 +70,7 @@ impl NativeMediaPlayer {
             let _ = engine.SetMuted(true);
 
             let url = format!("file:///{}", video_path.replace('\\', "/"));
-            let bstr = BSTR::from(&HSTRING::from(url));
+            let bstr = BSTR::from(&url);
             let _ = engine.SetSource(&bstr);
             let _ = engine.Play();
 

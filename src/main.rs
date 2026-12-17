@@ -51,7 +51,7 @@ fn main() {
         let host_class = w!("LiveWallHostClass");
 
         let wc_host = WNDCLASSW {
-            lpfnWndProc: Some(DefWindowProcW),
+            lpfnWndProc: Some(host_wnd_proc),
             hInstance: hinstance.into(),
             lpszClassName: host_class,
             ..Default::default()
@@ -140,6 +140,15 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
         ..Default::default()
     };
     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+}
+
+unsafe extern "system" fn host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
 unsafe extern "system" fn tray_wnd_proc(
