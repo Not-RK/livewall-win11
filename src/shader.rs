@@ -134,6 +134,76 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
 }
 "#;
 
+const PS_MATRIX: &str = r#"
+cbuffer Params : register(b0) {
+    float time; float mx; float my; float audio;
+    float width; float height; float pad0; float pad1;
+};
+float hash21(float2 p) {
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
+    float cols = 64.0;
+    float colId = floor(uv.x * cols);
+    float speed = 0.35 + hash21(float2(colId, 1.0)) * 0.65;
+    float offset = hash21(float2(colId, 7.0));
+    float y = frac(uv.y + time * speed + offset);
+    float head = smoothstep(0.08, 0.0, y);
+    float trail = pow(1.0 - y, 4.5);
+    float cell = step(0.22, frac(uv.x * cols)) * step(0.25, frac(uv.y * 42.0 + floor(time * 8.0) * 0.1));
+    float glow = (trail * 0.75 + head * 1.4) * cell * (0.8 + audio * 1.2);
+    float mDist = length((uv - float2(mx, my)) * float2(width / max(height, 1.0), 1.0));
+    float spot = exp(-mDist * 4.0) * 0.45;
+    float3 c = float3(0.01, 0.03, 0.02) + float3(0.08, 0.92, 0.45) * glow + float3(0.15, 0.95, 0.75) * spot;
+    return float4(saturate(c), 1.0);
+}
+"#;
+
+const PS_ECLIPSE: &str = r#"
+cbuffer Params : register(b0) {
+    float time; float mx; float my; float audio;
+    float width; float height; float pad0; float pad1;
+};
+float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
+    float aspect = width / max(height, 1.0);
+    float2 center = float2(0.5 + (mx - 0.5) * 0.08, 0.5 + (my - 0.5) * 0.08);
+    float2 p = (uv - center) * float2(aspect, 1.0);
+    float r = length(p);
+    float ang = atan2(p.y, p.x);
+    float swirl = sin(ang * 5.0 - time * 1.4) * 0.012 + cos(ang * 9.0 + time * 2.1) * 0.006;
+    float ringR = 0.22 + audio * 0.03 + swirl;
+    float corona = exp(-abs(r - ringR) * (24.0 - audio * 8.0));
+    float outer = 0.018 / (abs(r - ringR) + 0.025);
+    float core = smoothstep(ringR - 0.012, ringR + 0.006, r);
+    float3 col = float3(0.01, 0.01, 0.03);
+    col += (float3(1.0, 0.45, 0.12) * corona * 1.3 + float3(0.55, 0.22, 0.95) * outer * 0.5) * core;
+    return float4(saturate(col), 1.0);
+}
+"#;
+
+const PS_OCEAN_PLASMA: &str = r#"
+cbuffer Params : register(b0) {
+    float time; float mx; float my; float audio;
+    float width; float height; float pad0; float pad1;
+};
+float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
+    float2 p = uv * 3.0 + float2(mx, my) * 0.8;
+    for (int i = 1; i < 5; i++) {
+        float fi = (float)i;
+        p.x += 0.45 / fi * sin(fi * p.y + time * 0.65 + 0.3 * fi);
+        p.y += 0.45 / fi * cos(fi * p.x + time * 0.55 + 0.4 * fi);
+    }
+    float v = 0.5 + 0.5 * sin(p.x + p.y + audio * 2.5);
+    float3 c1 = float3(0.04, 0.12, 0.28);
+    float3 c2 = float3(0.08, 0.65, 0.72);
+    float3 c3 = float3(0.58, 0.28, 0.88);
+    float3 col = lerp(c1, lerp(c2, c3, v), 0.55 + 0.45 * cos(p.x - p.y));
+    return float4(saturate(col * (0.85 + audio * 0.5)), 1.0);
+}
+"#;
+
 struct D3DState {
     context: ID3D11DeviceContext,
     swap_chain: IDXGISwapChain1,
@@ -234,6 +304,9 @@ unsafe fn init_dcomp_d3d(hwnd: HWND, shader_name: &str) -> Option<D3DState> {
     let ps_src = match shader_name {
         "Synthwave Grid" => PS_SYNTHWAVE,
         "Aurora Pulse" => PS_AURORA,
+        "Cyber Matrix" => PS_MATRIX,
+        "Solar Eclipse" => PS_ECLIPSE,
+        "Ocean Plasma" => PS_OCEAN_PLASMA,
         _ => PS_NEBULA,
     };
     let ps_blob = compile_shader(ps_src, s!("ps_5_0"))?;

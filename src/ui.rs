@@ -19,10 +19,13 @@ pub const WM_UI_PLAY_PAUSE: u32 = 0x8000 + 20;
 pub const WM_UI_RELOAD_CONFIG: u32 = 0x8000 + 21;
 pub const WM_UI_APPLY_WALLPAPER: u32 = 0x8000 + 22;
 
-const SHADERS: [(&str, &str, Color32); 3] = [
+const SHADERS: [(&str, &str, Color32); 6] = [
     ("Nebula Drift", "Deep-space glowing orbs · Mouse + Audio", Color32::from_rgb(59, 130, 246)),
     ("Synthwave Grid", "Retro neon horizon · Mouse + Audio", Color32::from_rgb(236, 72, 153)),
     ("Aurora Pulse", "Northern lights waves · Mouse + Audio", Color32::from_rgb(16, 185, 129)),
+    ("Cyber Matrix", "Glowing neon digital rain · Mouse + Audio", Color32::from_rgb(34, 197, 94)),
+    ("Solar Eclipse", "Swirling plasma corona · Mouse + Audio", Color32::from_rgb(249, 115, 22)),
+    ("Ocean Plasma", "Iridescent liquid waves · Mouse + Audio", Color32::from_rgb(6, 182, 212)),
 ];
 
 #[derive(PartialEq, Clone, Copy)]
@@ -779,33 +782,38 @@ impl LiveWallApp {
         ui.add_space(16.0);
 
         let mut picked: Option<&str> = None;
-        ui.columns(3, |cols| {
-            for (i, (name, desc, tint)) in SHADERS.iter().enumerate() {
-                let active = self.config.active_shader.as_deref() == Some(*name);
-                egui::Frame::none()
-                    .fill(card_bg)
-                    .stroke(Stroke::new(if active { 1.5 } else { 1.0 }, if active { accent } else { border_col }))
-                    .rounding(12.0)
-                    .inner_margin(12.0)
-                    .show(&mut cols[i], |ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 8.0, *tint);
-                        ui.add_space(10.0);
-                        ui.label(RichText::new(*name).size(15.0).strong().color(Color32::WHITE));
-                        ui.label(RichText::new(*desc).size(12.0).color(Color32::from_rgb(156, 163, 175)));
-                        ui.add_space(10.0);
-                        if ui
-                            .add(
-                                egui::Button::new(if active { "Active" } else { "Apply Shader" })
-                                    .fill(if active { accent } else { Color32::from_rgb(38, 43, 56) })
-                                    .min_size(Vec2::new(ui.available_width(), 32.0))
-                                    .rounding(8.0),
-                            )
-                            .clicked()
-                        {
-                            picked = Some(*name);
-                        }
-                    });
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for chunk in SHADERS.chunks(3) {
+                ui.columns(3, |cols| {
+                    for (i, (name, desc, tint)) in chunk.iter().enumerate() {
+                        let active = self.config.active_shader.as_deref() == Some(*name);
+                        egui::Frame::none()
+                            .fill(card_bg)
+                            .stroke(Stroke::new(if active { 1.5 } else { 1.0 }, if active { accent } else { border_col }))
+                            .rounding(12.0)
+                            .inner_margin(10.0)
+                            .show(&mut cols[i], |ui| {
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 92.0), egui::Sense::hover());
+                                ui.painter().rect_filled(rect, 8.0, *tint);
+                                ui.add_space(8.0);
+                                ui.label(RichText::new(*name).size(14.0).strong().color(Color32::WHITE));
+                                ui.label(RichText::new(*desc).size(11.5).color(Color32::from_rgb(156, 163, 175)));
+                                ui.add_space(8.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(if active { "Active" } else { "Apply Shader" })
+                                            .fill(if active { accent } else { Color32::from_rgb(38, 43, 56) })
+                                            .min_size(Vec2::new(ui.available_width(), 30.0))
+                                            .rounding(8.0),
+                                    )
+                                    .clicked()
+                                {
+                                    picked = Some(*name);
+                                }
+                            });
+                    }
+                });
+                ui.add_space(12.0);
             }
         });
         if let Some(s) = picked {
