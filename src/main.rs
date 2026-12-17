@@ -5,10 +5,15 @@ mod config;
 mod desktop;
 mod ffmpeg;
 mod media;
+mod panel;
 
 use config::{set_startup, AppConfig};
 use ffmpeg::WM_CACHE_READY;
 use media::NativeMediaPlayer;
+use panel::{
+    create_quick_panel, sync_panel_state, toggle_panel, IDC_BTN_CLEAR_CACHE, IDC_BTN_PLAY_PAUSE,
+    IDC_BTN_SELECT, IDC_CHK_BAT, IDC_CHK_FS, IDC_CHK_STARTUP, IDC_RECENT_BASE, WM_PANEL_CMD,
+};
 use std::cell::RefCell;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -21,12 +26,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetMessageW, LoadIconW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
     SetTimer, TrackPopupMenu, TranslateMessage, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR,
     MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WINDOW_EX_STYLE, WM_COMMAND,
-    WM_DESTROY, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 const WM_TRAYICON: u32 = 0x8000 + 1;
 const TIMER_AUTOPAUSE: usize = 1;
 
+const IDM_OPEN_PANEL: usize = 1000;
 const IDM_SELECT: usize = 1001;
 const IDM_PLAY_PAUSE: usize = 1002;
 const IDM_AUTOPAUSE_FS: usize = 1003;
@@ -39,6 +45,7 @@ struct AppState {
     config: AppConfig,
     player: NativeMediaPlayer,
     host_hwnd: HWND,
+    panel_hwnd: HWND,
     was_auto_paused: bool,
 }
 
@@ -56,6 +63,18 @@ fn play_with_instant_cache(st: &mut AppState, orig_path: &str, tray_hwnd: HWND) 
             ffmpeg::prepare_video_async(orig_path.to_string(), tray_hwnd.0 as isize);
         }
     }
+}
+
+fn apply_wallpaper_path(tray_hwnd: HWND, path_str: String) {
+    STATE.with(|s| {
+        if let Some(ref mut st) = *s.borrow_mut() {
+            st.config.wallpaper_path = Some(path_str.clone());
+            st.config.add_recent(&path_str);
+            st.config.save();
+            play_with_instant_cache(st, &path_str, tray_hwnd);
+            unsafe { sync_panel_state(st.panel_hwnd, &st.config) };
+        }
+    });
 }
 
 fn main() {
@@ -98,6 +117,7 @@ fn main() {
 
         let host_hwnd =
             desktop::create_wallpaper_host(host_class).expect("Failed to create host window");
+        let panel_hwnd = create_quick_panel(tray_hwnd);
 
         let config = AppConfig::load();
         let player = NativeMediaPlayer::new(host_hwnd);
@@ -107,6 +127,7 @@ fn main() {
                 config: config.clone(),
                 player,
                 host_hwnd,
+                panel_hwnd,
                 was_auto_paused: false,
             };
             if let Some(ref path) = config.wallpaper_path {
@@ -138,7 +159,7 @@ unsafe fn add_tray_icon(hwnd: HWND) {
         hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
         ..Default::default()
     };
-    let tip: Vec<u16> = "LiveWall - Windows 11 Video Wallpaper\0"
+    let tip: Vec<u16> = "LiveWall - Click for Quick-Panel\0"
         .encode_utf16()
         .collect();
     let len = tip.len().min(nid.szTip.len());
@@ -173,8 +194,42 @@ unsafe extern "system" fn tray_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_TRAYICON => {
-            if lparam.0 as u32 == WM_RBUTTONUP {
-                show_context_menu(hwnd);
+            match lparam.0 as u32 {
+                WM_LBUTTONUP => {
+                    STATE.with(|s| {
+                        if let Some(ref st) = *s.borrow() {
+                            toggle_panel(st.panel_hwnd, &st.config);
+                        }
+                    });
+                }
+                WM_RBUTTONUP => {
+                    show_context_menu(hwnd);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_PANEL_CMD => {
+            let id = wparam.0;
+            match id {
+                IDC_BTN_SELECT => handle_menu_command(hwnd, IDM_SELECT),
+                IDC_BTN_PLAY_PAUSE => handle_menu_command(hwnd, IDM_PLAY_PAUSE),
+                IDC_CHK_FS => handle_menu_command(hwnd, IDM_AUTOPAUSE_FS),
+                IDC_CHK_BAT => handle_menu_command(hwnd, IDM_AUTOPAUSE_BAT),
+                IDC_CHK_STARTUP => handle_menu_command(hwnd, IDM_STARTUP),
+                IDC_BTN_CLEAR_CACHE => handle_menu_command(hwnd, IDM_CLEAR_CACHE),
+                idx if (IDC_RECENT_BASE..IDC_RECENT_BASE + 5).contains(&idx) => {
+                    let slot = idx - IDC_RECENT_BASE;
+                    let picked = STATE.with(|s| {
+                        s.borrow()
+                            .as_ref()
+                            .and_then(|st| st.config.recent_wallpapers.get(slot).cloned())
+                    });
+                    if let Some(path) = picked {
+                        apply_wallpaper_path(hwnd, path);
+                    }
+                }
+                _ => {}
             }
             LRESULT(0)
         }
@@ -244,6 +299,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         }
     });
 
+    let _ = AppendMenuW(hmenu, MF_STRING, IDM_OPEN_PANEL, w!("Open Quick-Panel"));
     let _ = AppendMenuW(hmenu, MF_STRING, IDM_SELECT, w!("Select Wallpaper..."));
     let _ = AppendMenuW(hmenu, MF_STRING, IDM_PLAY_PAUSE, w!("Play / Pause"));
     let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -263,19 +319,20 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
 unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
     match cmd {
+        IDM_OPEN_PANEL => {
+            STATE.with(|s| {
+                if let Some(ref st) = *s.borrow() {
+                    toggle_panel(st.panel_hwnd, &st.config);
+                }
+            });
+        }
         IDM_SELECT => {
             if let Some(file) = rfd::FileDialog::new()
                 .add_filter("Video Files", &["mp4", "mkv", "webm", "mov"])
                 .pick_file()
             {
                 let path_str = file.to_string_lossy().into_owned();
-                STATE.with(|s| {
-                    if let Some(ref mut st) = *s.borrow_mut() {
-                        st.config.wallpaper_path = Some(path_str.clone());
-                        st.config.save();
-                        play_with_instant_cache(st, &path_str, hwnd);
-                    }
-                });
+                apply_wallpaper_path(hwnd, path_str);
             }
         }
         IDM_PLAY_PAUSE => {
@@ -290,6 +347,7 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                 if let Some(ref mut st) = *s.borrow_mut() {
                     st.config.auto_pause_fullscreen = !st.config.auto_pause_fullscreen;
                     st.config.save();
+                    sync_panel_state(st.panel_hwnd, &st.config);
                 }
             });
         }
@@ -298,6 +356,7 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                 if let Some(ref mut st) = *s.borrow_mut() {
                     st.config.auto_pause_battery = !st.config.auto_pause_battery;
                     st.config.save();
+                    sync_panel_state(st.panel_hwnd, &st.config);
                 }
             });
         }
@@ -307,6 +366,7 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                     st.config.start_with_windows = !st.config.start_with_windows;
                     set_startup(st.config.start_with_windows);
                     st.config.save();
+                    sync_panel_state(st.panel_hwnd, &st.config);
                 }
             });
         }

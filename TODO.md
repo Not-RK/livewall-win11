@@ -6,7 +6,7 @@
 - [x] **Clear Cache Option:** Added `Clear 1080p Cache` in the tray menu.
 
 ## Phase 2: Original Windows 11-Native Features (Inspired, Not Cloned)
-- [ ] **Mica Quick-Panel (Instead of a heavy Studio app):** A compact Windows 11 Fluent flyout with recent wallpapers, 1-click apply, Play/Pause, and Smart Auto-Pause toggles.
+- [x] **Mica Quick-Panel (Instead of a heavy Studio app):** A compact Windows 11 Mica flyout with recent wallpapers (up to 5), 1-click apply, Play/Pause, Cache Clear, and Smart Auto-Pause toggles.
+- [x] **Gaming & Battery Intelligence (LiveWall Exclusive):** Smart pause on fullscreen games, maximized apps, and battery/Power Saver.
 - [ ] **Per-Monitor & Span Modes:** Support independent wallpapers per display or spanning across monitors.
-- [ ] **Gaming & Battery Intelligence (LiveWall Exclusive):** Smart pause on fullscreen games, maximized apps, battery/Power Saver, and lock screen.
 - [ ] **Optional Reactive Backdrop Mode:** Lightweight mouse-reactive / audio-reactive desktop effects.

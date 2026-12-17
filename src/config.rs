@@ -10,6 +10,8 @@ use windows::Win32::System::Registry::{
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub wallpaper_path: Option<String>,
+    #[serde(default)]
+    pub recent_wallpapers: Vec<String>,
     pub auto_pause_fullscreen: bool,
     pub auto_pause_battery: bool,
     pub start_with_windows: bool,
@@ -20,6 +22,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             wallpaper_path: None,
+            recent_wallpapers: Vec::new(),
             auto_pause_fullscreen: true,
             auto_pause_battery: true,
             start_with_windows: false,
@@ -63,6 +66,12 @@ impl AppConfig {
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = fs::write(path, json);
         }
+    }
+
+    pub fn add_recent(&mut self, path: &str) {
+        self.recent_wallpapers.retain(|p| p != path);
+        self.recent_wallpapers.insert(0, path.to_string());
+        self.recent_wallpapers.truncate(5);
     }
 }
 
