@@ -1,22 +1,10 @@
 use crate::desktop::create_wallpaper_host;
-use std::ffi::c_void;
 use std::time::Instant;
-use windows::core::{s, w, PCSTR};
+use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDeviceAndSwapChain, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
-    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11Texture2D, ID3D11VertexShader,
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_MAP_WRITE_DISCARD, D3D11_SDK_VERSION, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
-};
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_MODE_DESC, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
-};
-use windows::Win32::Graphics::Dxgi::{
-    IDXGISwapChain, DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, InvalidateRect, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
@@ -25,293 +13,180 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, PostQuitMessage,
-    RegisterClassW, SetTimer, TranslateMessage, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    WM_DESTROY, WM_TIMER, WNDCLASSW,
+    DefWindowProcW, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
+    PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, MSG, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW,
 };
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ShaderParams {
-    time: f32,
-    mx: f32,
-    my: f32,
-    audio: f32,
-    width: f32,
-    height: f32,
-    _pad0: f32,
-    _pad1: f32,
-}
+const BUF_W: i32 = 384;
+const BUF_H: i32 = 216;
 
-const VS_SRC: &str = r#"
-struct VSOut {
-    float4 pos : SV_POSITION;
-    float2 uv  : TEXCOORD0;
-};
-VSOut main(uint id : SV_VertexID) {
-    VSOut o;
-    float2 uv = float2((id << 1) & 2, id & 2);
-    o.uv = uv;
-    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-    return o;
-}
-"#;
-
-const PS_NEBULA: &str = r#"
-cbuffer Params : register(b0) {
-    float time; float mx; float my; float audio;
-    float width; float height; float pad0; float pad1;
-};
-float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
-    float aspect = width / max(height, 1.0);
-    float2 p = (uv - 0.5) * float2(aspect, 1.0);
-    float2 m = (float2(mx, my) - 0.5) * float2(aspect, 1.0);
-    float3 col = float3(0.02, 0.03, 0.07);
-    for (int i = 0; i < 4; i++) {
-        float fi = (float)i;
-        float2 c = float2(sin(time * (0.3 + fi * 0.11) + fi * 1.7), cos(time * (0.25 + fi * 0.09) + fi * 2.1)) * 0.32;
-        c += m * (0.12 + fi * 0.03);
-        float d = length(p - c);
-        float glow = (0.045 + audio * 0.045) / (d * d + 0.02);
-        float3 tint = (i == 0) ? float3(0.22, 0.50, 0.96) : (i == 1) ? float3(0.66, 0.33, 0.97) : (i == 2) ? float3(0.92, 0.28, 0.60) : float3(0.06, 0.72, 0.51);
-        col += tint * glow * 0.35;
-    }
-    return float4(saturate(col), 1.0);
-}
-"#;
-
-const PS_SYNTHWAVE: &str = r#"
-cbuffer Params : register(b0) {
-    float time; float mx; float my; float audio;
-    float width; float height; float pad0; float pad1;
-};
-float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
-    float aspect = width / max(height, 1.0);
-    float hy = 0.52 + (my - 0.5) * 0.06;
-    float3 col = lerp(float3(0.04, 0.02, 0.10), float3(0.18, 0.04, 0.24), saturate(uv.y / hy));
-    float2 sunPos = float2(0.5 + (mx - 0.5) * 0.08, hy - 0.06);
-    float2 dSun = (uv - sunPos) * float2(aspect, 1.0);
-    float rSun = 0.17 + audio * 0.035;
-    if (length(dSun) < rSun && uv.y < hy) {
-        float stripe = step(0.18, frac((uv.y - sunPos.y) * 28.0 - time * 0.4));
-        col = lerp(float3(0.98, 0.45, 0.09), float3(0.95, 0.18, 0.45), saturate((uv.y - (sunPos.y - rSun)) / (rSun * 2.0))) * (0.35 + 0.65 * stripe);
-    }
-    if (uv.y >= hy) {
-        float z = max(uv.y - hy, 0.002);
-        float gx = (uv.x - sunPos.x) / z;
-        float gy = 1.0 / z + time * 2.2;
-        float lineX = smoothstep(0.06, 0.0, abs(frac(gx * 0.45) - 0.5));
-        float lineY = smoothstep(0.08, 0.0, abs(frac(gy * 0.35) - 0.5));
-        float grid = max(lineX, lineY) * saturate(z * 4.5);
-        col = float3(0.04, 0.02, 0.09) + float3(0.92, 0.28, 0.60) * grid * (0.7 + audio * 0.8);
-    }
-    return float4(saturate(col), 1.0);
-}
-"#;
-
-const PS_AURORA: &str = r#"
-cbuffer Params : register(b0) {
-    float time; float mx; float my; float audio;
-    float width; float height; float pad0; float pad1;
-};
-float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
-    float3 col = float3(0.02, 0.04, 0.08);
-    for (int i = 0; i < 3; i++) {
-        float fi = (float)i;
-        float wave = sin(uv.x * (4.0 + fi) + time * (0.5 + fi * 0.18) + mx * 3.0) * (0.08 + audio * 0.08);
-        float yCenter = 0.35 + fi * 0.13 + (my - 0.5) * 0.08 + wave;
-        float band = exp(-abs(uv.y - yCenter) * (16.0 - audio * 5.0));
-        float3 tint = (i == 0) ? float3(0.06, 0.78, 0.55) : (i == 1) ? float3(0.22, 0.74, 0.97) : float3(0.55, 0.36, 0.96);
-        col += tint * band * (0.55 + audio * 0.6);
-    }
-    return float4(saturate(col), 1.0);
-}
-"#;
-
-struct D3DState {
-    context: ID3D11DeviceContext,
-    swap_chain: IDXGISwapChain,
-    rtv: ID3D11RenderTargetView,
-    vs: ID3D11VertexShader,
-    ps: ID3D11PixelShader,
-    cb: ID3D11Buffer,
-    width: f32,
-    height: f32,
+struct ShaderRenderer {
+    name: String,
     start: Instant,
     meter: Option<IAudioMeterInformation>,
     smooth_audio: f32,
+    pixels: Vec<u32>,
 }
 
-static mut D3D: Option<D3DState> = None;
+static mut RENDERER: Option<ShaderRenderer> = None;
 
-fn compile_shader(src: &str, target: PCSTR) -> Option<ID3DBlob> {
-    let mut blob: Option<ID3DBlob> = None;
-    unsafe {
-        D3DCompile(
-            src.as_ptr() as *const c_void,
-            src.len(),
-            None,
-            None,
-            None,
-            s!("main"),
-            target,
-            0,
-            0,
-            &mut blob,
-            None,
-        )
-        .ok()?;
-    }
-    blob
-}
-
-unsafe fn init_d3d(hwnd: HWND, shader_name: &str) -> Option<D3DState> {
-    let w = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1280) as u32;
-    let h = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(720) as u32;
-
-    let desc = DXGI_SWAP_CHAIN_DESC {
-        BufferDesc: DXGI_MODE_DESC {
-            Width: w,
-            Height: h,
-            RefreshRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-            ..Default::default()
-        },
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-        BufferCount: 2,
-        OutputWindow: hwnd,
-        Windowed: true.into(),
-        SwapEffect: DXGI_SWAP_EFFECT_DISCARD,
-        Flags: 0,
-    };
-
-    let mut swap_chain: Option<IDXGISwapChain> = None;
-    let mut device: Option<ID3D11Device> = None;
-    let mut context: Option<ID3D11DeviceContext> = None;
-
-    D3D11CreateDeviceAndSwapChain(
-        None,
-        D3D_DRIVER_TYPE_HARDWARE,
-        None,
-        Default::default(),
-        None,
-        D3D11_SDK_VERSION,
-        Some(&desc),
-        Some(&mut swap_chain),
-        Some(&mut device),
-        None,
-        Some(&mut context),
-    )
-    .ok()?;
-
-    let swap_chain = swap_chain?;
-    let device = device?;
-    let context = context?;
-
-    let back_buf: ID3D11Texture2D = swap_chain.GetBuffer(0).ok()?;
-    let mut rtv: Option<ID3D11RenderTargetView> = None;
-    device.CreateRenderTargetView(&back_buf, None, Some(&mut rtv)).ok()?;
-    let rtv = rtv?;
-
-    let vs_blob = compile_shader(VS_SRC, s!("vs_5_0"))?;
-    let ps_src = match shader_name {
-        "Synthwave Grid" => PS_SYNTHWAVE,
-        "Aurora Pulse" => PS_AURORA,
-        _ => PS_NEBULA,
-    };
-    let ps_blob = compile_shader(ps_src, s!("ps_5_0"))?;
-
-    let vs_bytes = std::slice::from_raw_parts(vs_blob.GetBufferPointer() as *const u8, vs_blob.GetBufferSize());
-    let ps_bytes = std::slice::from_raw_parts(ps_blob.GetBufferPointer() as *const u8, ps_blob.GetBufferSize());
-
-    let mut vs: Option<ID3D11VertexShader> = None;
-    let mut ps: Option<ID3D11PixelShader> = None;
-    device.CreateVertexShader(vs_bytes, None, Some(&mut vs)).ok()?;
-    device.CreatePixelShader(ps_bytes, None, Some(&mut ps)).ok()?;
-
-    let cb_desc = D3D11_BUFFER_DESC {
-        ByteWidth: std::mem::size_of::<ShaderParams>() as u32,
-        Usage: D3D11_USAGE_DYNAMIC,
-        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
-        ..Default::default()
-    };
-    let mut cb: Option<ID3D11Buffer> = None;
-    device.CreateBuffer(&cb_desc, None, Some(&mut cb)).ok()?;
-
-    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    let meter = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
-        .ok()
-        .and_then(|en| en.GetDefaultAudioEndpoint(eRender, eConsole).ok())
-        .and_then(|dev| dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
-
-    Some(D3DState {
-        context,
-        swap_chain,
-        rtv,
-        vs: vs?,
-        ps: ps?,
-        cb: cb?,
-        width: w as f32,
-        height: h as f32,
-        start: Instant::now(),
-        meter,
-        smooth_audio: 0.0,
-    })
-}
-
-unsafe fn render_frame(st: &mut D3DState) {
-    let raw_peak = st
-        .meter
-        .as_ref()
-        .and_then(|m| m.GetPeakValue().ok())
-        .unwrap_or(0.0);
-    st.smooth_audio = st.smooth_audio * 0.8 + raw_peak * 0.2;
-
-    let mut pt = POINT::default();
-    let _ = GetCursorPos(&mut pt);
-    let mx = (pt.x as f32 / st.width).clamp(0.0, 1.0);
-    let my = (pt.y as f32 / st.height).clamp(0.0, 1.0);
-
-    let params = ShaderParams {
-        time: st.start.elapsed().as_secs_f32(),
-        mx,
-        my,
-        audio: st.smooth_audio,
-        width: st.width,
-        height: st.height,
-        _pad0: 0.0,
-        _pad1: 0.0,
-    };
-
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    if st
-        .context
-        .Map(&st.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
-        .is_ok()
-    {
-        std::ptr::copy_nonoverlapping(&params, mapped.pData as *mut ShaderParams, 1);
-        st.context.Unmap(&st.cb, 0);
+impl ShaderRenderer {
+    fn new(name: String) -> Self {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let meter = unsafe {
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .ok()
+                .and_then(|en| en.GetDefaultAudioEndpoint(eRender, eConsole).ok())
+                .and_then(|dev| dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok())
+        };
+        Self {
+            name,
+            start: Instant::now(),
+            meter,
+            smooth_audio: 0.0,
+            pixels: vec![0; (BUF_W * BUF_H) as usize],
+        }
     }
 
-    let vp = D3D11_VIEWPORT {
-        TopLeftX: 0.0,
-        TopLeftY: 0.0,
-        Width: st.width,
-        Height: st.height,
-        MinDepth: 0.0,
-        MaxDepth: 1.0,
-    };
+    fn update_frame(&mut self) {
+        let raw_peak = self
+            .meter
+            .as_ref()
+            .and_then(|m| unsafe { m.GetPeakValue().ok() })
+            .unwrap_or(0.0);
+        self.smooth_audio = self.smooth_audio * 0.8 + raw_peak * 0.2;
 
-    st.context.OMSetRenderTargets(Some(&[Some(st.rtv.clone())]), None);
-    st.context.RSSetViewports(Some(&[vp]));
-    st.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    st.context.VSSetShader(&st.vs, None);
-    st.context.PSSetShader(&st.ps, None);
-    st.context.PSSetConstantBuffers(0, Some(&[Some(st.cb.clone())]));
-    st.context.Draw(3, 0);
-    let _ = st.swap_chain.Present(1, DXGI_PRESENT(0));
+        let (mx, my) = unsafe {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1) as f32;
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) as f32;
+            ((pt.x as f32 / vw).clamp(0.0, 1.0), (pt.y as f32 / vh).clamp(0.0, 1.0))
+        };
+
+        let t = self.start.elapsed().as_secs_f32();
+        let a = self.smooth_audio;
+
+        match self.name.as_str() {
+            "Synthwave Grid" => render_synthwave(&mut self.pixels, t, mx, my, a),
+            "Aurora Pulse" => render_aurora(&mut self.pixels, t, mx, my, a),
+            _ => render_nebula(&mut self.pixels, t, mx, my, a),
+        }
+    }
+}
+
+#[inline]
+fn pack_rgb(r: f32, g: f32, b: f32) -> u32 {
+    let ri = (r.clamp(0.0, 1.0) * 255.0) as u32;
+    let gi = (g.clamp(0.0, 1.0) * 255.0) as u32;
+    let bi = (b.clamp(0.0, 1.0) * 255.0) as u32;
+    (ri << 16) | (gi << 8) | bi
+}
+
+fn render_nebula(buf: &mut [u32], t: f32, mx: f32, my: f32, audio: f32) {
+    let aspect = BUF_W as f32 / BUF_H as f32;
+    let m_dx = (mx - 0.5) * aspect;
+    let m_dy = my - 0.5;
+    let orbs = [
+        (0.32 * (t * 0.30 + 0.0).sin() + m_dx * 0.14, 0.32 * (t * 0.25 + 0.0).cos() + m_dy * 0.14, 0.22, 0.50, 0.96),
+        (0.32 * (t * 0.41 + 1.7).sin() + m_dx * 0.17, 0.32 * (t * 0.34 + 2.1).cos() + m_dy * 0.17, 0.66, 0.33, 0.97),
+        (0.32 * (t * 0.52 + 3.4).sin() + m_dx * 0.20, 0.32 * (t * 0.43 + 4.2).cos() + m_dy * 0.20, 0.92, 0.28, 0.60),
+    ];
+    let boost = 0.038 + audio * 0.045;
+
+    for y in 0..BUF_H {
+        let py = (y as f32 / BUF_H as f32) - 0.5;
+        let row = (y * BUF_W) as usize;
+        for x in 0..BUF_W {
+            let px = ((x as f32 / BUF_W as f32) - 0.5) * aspect;
+            let mut r = 0.02_f32;
+            let mut g = 0.03_f32;
+            let mut b = 0.07_f32;
+            for &(ox, oy, tr, tg, tb) in &orbs {
+                let dx = px - ox;
+                let dy = py - oy;
+                let glow = boost / (dx * dx + dy * dy + 0.025);
+                r += tr * glow * 0.38;
+                g += tg * glow * 0.38;
+                b += tb * glow * 0.38;
+            }
+            buf[row + x as usize] = pack_rgb(r, g, b);
+        }
+    }
+}
+
+fn render_synthwave(buf: &mut [u32], t: f32, mx: f32, my: f32, audio: f32) {
+    let aspect = BUF_W as f32 / BUF_H as f32;
+    let hy = 0.52 + (my - 0.5) * 0.06;
+    let sun_x = 0.5 + (mx - 0.5) * 0.08;
+    let sun_y = hy - 0.06;
+    let r_sun = 0.17 + audio * 0.035;
+
+    for y in 0..BUF_H {
+        let uv_y = y as f32 / BUF_H as f32;
+        let row = (y * BUF_W) as usize;
+        for x in 0..BUF_W {
+            let uv_x = x as f32 / BUF_W as f32;
+            if uv_y < hy {
+                let sky_t = (uv_y / hy).clamp(0.0, 1.0);
+                let mut r = 0.04 + 0.14 * sky_t;
+                let mut g = 0.02 + 0.02 * sky_t;
+                let mut b = 0.10 + 0.14 * sky_t;
+
+                let dx = (uv_x - sun_x) * aspect;
+                let dy = uv_y - sun_y;
+                if dx * dx + dy * dy < r_sun * r_sun {
+                    let stripe = if ((uv_y - sun_y) * 28.0 - t * 0.4).fract().abs() > 0.18 { 1.0 } else { 0.35 };
+                    let st = ((uv_y - (sun_y - r_sun)) / (r_sun * 2.0)).clamp(0.0, 1.0);
+                    r = (0.98 - 0.03 * st) * stripe;
+                    g = (0.45 - 0.27 * st) * stripe;
+                    b = (0.09 + 0.36 * st) * stripe;
+                }
+                buf[row + x as usize] = pack_rgb(r, g, b);
+            } else {
+                let z = (uv_y - hy).max(0.004);
+                let gx = ((uv_x - sun_x) / z * 0.45).fract().abs() - 0.5;
+                let gy = ((1.0 / z + t * 2.2) * 0.35).fract().abs() - 0.5;
+                let grid = if gx.abs() < 0.04 || gy.abs() < 0.05 {
+                    (z * 4.5).clamp(0.0, 1.0) * (0.7 + audio * 0.8)
+                } else {
+                    0.0
+                };
+                buf[row + x as usize] = pack_rgb(0.04 + 0.92 * grid, 0.02 + 0.28 * grid, 0.09 + 0.60 * grid);
+            }
+        }
+    }
+}
+
+fn render_aurora(buf: &mut [u32], t: f32, mx: f32, my: f32, audio: f32) {
+    let bands = [
+        (0.06_f32, 0.78_f32, 0.55_f32),
+        (0.22, 0.74, 0.97),
+        (0.55, 0.36, 0.96),
+    ];
+    for y in 0..BUF_H {
+        let uv_y = y as f32 / BUF_H as f32;
+        let row = (y * BUF_W) as usize;
+        for x in 0..BUF_W {
+            let uv_x = x as f32 / BUF_W as f32;
+            let mut r = 0.02_f32;
+            let mut g = 0.04_f32;
+            let mut b = 0.08_f32;
+            for (i, &(tr, tg, tb)) in bands.iter().enumerate() {
+                let fi = i as f32;
+                let wave = (uv_x * (4.0 + fi) + t * (0.5 + fi * 0.18) + mx * 3.0).sin() * (0.08 + audio * 0.08);
+                let yc = 0.35 + fi * 0.13 + (my - 0.5) * 0.08 + wave;
+                let band = (-(uv_y - yc).abs() * (14.0 - audio * 4.0)).exp();
+                r += tr * band * (0.55 + audio * 0.6);
+                g += tg * band * (0.55 + audio * 0.6);
+                b += tb * band * (0.55 + audio * 0.6);
+            }
+            buf[row + x as usize] = pack_rgb(r, g, b);
+        }
+    }
 }
 
 unsafe extern "system" fn shader_wnd_proc(
@@ -321,10 +196,49 @@ unsafe extern "system" fn shader_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
         WM_TIMER if wparam.0 == 1 => {
-            if let Some(ref mut st) = D3D {
-                render_frame(st);
+            if let Some(ref mut ren) = RENDERER {
+                ren.update_frame();
             }
+            let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if let Some(ref ren) = RENDERER {
+                let mut rc = windows::Win32::Foundation::RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: BUF_W,
+                        biHeight: -BUF_H,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                StretchDIBits(
+                    hdc,
+                    0,
+                    0,
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                    0,
+                    0,
+                    BUF_W,
+                    BUF_H,
+                    Some(ren.pixels.as_ptr() as *const _),
+                    &bmi,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+            }
+            let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -338,7 +252,7 @@ unsafe extern "system" fn shader_wnd_proc(
 pub fn run_shader(shader_name: String) {
     unsafe {
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
-        let class_name = w!("LiveWallD3DShaderHost");
+        let class_name = w!("LiveWallGdiShaderHost");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(shader_wnd_proc),
             hInstance: hinstance.into(),
@@ -350,7 +264,9 @@ pub fn run_shader(shader_name: String) {
         let Some(host_hwnd) = create_wallpaper_host(class_name) else {
             return;
         };
-        D3D = init_d3d(host_hwnd, &shader_name);
+        let mut ren = ShaderRenderer::new(shader_name);
+        ren.update_frame();
+        RENDERER = Some(ren);
         SetTimer(host_hwnd, 1, 33, None);
 
         let mut msg = MSG::default();
@@ -358,6 +274,6 @@ pub fn run_shader(shader_name: String) {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        D3D = None;
+        RENDERER = None;
     }
 }
