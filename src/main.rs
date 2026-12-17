@@ -4,10 +4,10 @@ mod autopause;
 mod config;
 mod desktop;
 mod ffmpeg;
-mod mpv;
+mod media;
 
 use config::{set_startup, AppConfig};
-use mpv::MpvPlayer;
+use media::NativeMediaPlayer;
 use std::cell::RefCell;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -35,7 +35,7 @@ const IDM_EXIT: usize = 1006;
 
 struct AppState {
     config: AppConfig,
-    player: MpvPlayer,
+    player: NativeMediaPlayer,
     host_hwnd: HWND,
     was_auto_paused: bool,
 }
@@ -86,7 +86,7 @@ fn main() {
             desktop::create_wallpaper_host(host_class).expect("Failed to create host window");
 
         let config = AppConfig::load();
-        let mut player = MpvPlayer::new(host_hwnd);
+        let mut player = NativeMediaPlayer::new(host_hwnd);
         if let Some(ref path) = config.wallpaper_path {
             let ready_path = ffmpeg::prepare_video_for_igpu(path, config.smart_downscale);
             player.start(&ready_path);
@@ -242,7 +242,7 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         }
         IDM_PLAY_PAUSE => {
             STATE.with(|s| {
-                if let Some(ref st) = *s.borrow() {
+                if let Some(ref mut st) = *s.borrow_mut() {
                     st.player.toggle_pause();
                 }
             });
