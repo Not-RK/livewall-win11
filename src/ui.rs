@@ -90,7 +90,10 @@ impl LiveWallApp {
         visuals.widgets.active.rounding = Rounding::same(10.0);
         cc.egui_ctx.set_visuals(visuals);
 
-        let config = AppConfig::load();
+        let mut config = AppConfig::load();
+        if config.scan_watched_folders() > 0 {
+            config.save();
+        }
         for p in &config.recent_wallpapers {
             ffmpeg::ensure_thumbnail_async(p.clone());
         }
@@ -270,7 +273,7 @@ impl eframe::App for LiveWallApp {
                             .add(
                                 egui::Button::new(RichText::new("+ Add Video").color(Color32::WHITE).strong())
                                     .fill(accent)
-                                    .min_size(Vec2::new(114.0, 30.0))
+                                    .min_size(Vec2::new(112.0, 30.0))
                                     .rounding(15.0),
                             )
                             .clicked()
@@ -282,6 +285,25 @@ impl eframe::App for LiveWallApp {
                                 self.apply_wallpaper(file.to_string_lossy().into_owned());
                             }
                         }
+                        ui.add_space(6.0);
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("+ Add Folder").color(Color32::WHITE))
+                                    .min_size(Vec2::new(112.0, 30.0))
+                                    .rounding(15.0),
+                            )
+                            .clicked()
+                        {
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                let added = self.config.add_folder_and_scan(&folder);
+                                self.config.save();
+                                for p in &self.config.recent_wallpapers {
+                                    ffmpeg::ensure_thumbnail_async(p.clone());
+                                }
+                                self.tab = DockTab::Library;
+                                self.status_note = format!("Loaded {added} new wallpaper(s) from folder");
+                            }
+                        }
                     });
                 });
             });
@@ -290,7 +312,9 @@ impl eframe::App for LiveWallApp {
         egui::TopBottomPanel::bottom("floating_dock")
             .frame(egui::Frame::none().fill(bg_obsidian).inner_margin(egui::Margin::symmetric(0.0, 12.0)))
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
+                ui.horizontal(|ui| {
+                    let dock_w = 396.0;
+                    ui.add_space(((ui.available_width() - dock_w) / 2.0).max(0.0));
                     egui::Frame::none()
                         .fill(Color32::from_rgb(26, 30, 40))
                         .stroke(Stroke::new(1.0, Color32::from_rgb(55, 62, 78)))
@@ -403,7 +427,9 @@ impl LiveWallApp {
                             })
                             .unwrap_or_else(|| "No Active Wallpaper".to_string());
 
-                        ui.label(RichText::new("● ACTIVE · 1080p · iGPU").size(11.0).strong().color(Color32::from_rgb(52, 211, 153)));
+                        let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot_rect.center(), 4.0, Color32::from_rgb(52, 211, 153));
+                        ui.label(RichText::new("ACTIVE · 1080p · iGPU").size(11.0).strong().color(Color32::from_rgb(52, 211, 153)));
                         ui.add_space(8.0);
                         ui.label(RichText::new(title).size(13.0).strong().color(Color32::WHITE));
 

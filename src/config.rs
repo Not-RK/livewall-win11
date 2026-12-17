@@ -14,6 +14,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub recent_wallpapers: Vec<String>,
     #[serde(default)]
+    pub watched_folders: Vec<String>,
+    #[serde(default)]
     pub per_monitor: bool,
     #[serde(default)]
     pub monitor_wallpapers: HashMap<String, String>,
@@ -30,6 +32,7 @@ impl Default for AppConfig {
         Self {
             wallpaper_path: None,
             recent_wallpapers: Vec::new(),
+            watched_folders: Vec::new(),
             per_monitor: false,
             monitor_wallpapers: HashMap::new(),
             active_shader: None,
@@ -91,10 +94,52 @@ impl AppConfig {
     }
 
     pub fn add_recent(&mut self, path: &str) {
-        self.recent_wallpapers.retain(|p| p != path);
+        self.recent_wallpapers.retain(|p| !p.eq_ignore_ascii_case(path));
         self.recent_wallpapers.insert(0, path.to_string());
-        self.recent_wallpapers.truncate(20);
+        self.recent_wallpapers.truncate(50);
     }
+
+    pub fn add_folder_and_scan(&mut self, folder: &Path) -> usize {
+        let folder_str = folder.to_string_lossy().into_owned();
+        if !self.watched_folders.iter().any(|f| f.eq_ignore_ascii_case(&folder_str)) {
+            self.watched_folders.push(folder_str);
+        }
+        scan_dir_into(folder, &mut self.recent_wallpapers)
+    }
+
+    pub fn scan_watched_folders(&mut self) -> usize {
+        let folders = self.watched_folders.clone();
+        let mut added = 0;
+        for f in folders {
+            added += scan_dir_into(Path::new(&f), &mut self.recent_wallpapers);
+        }
+        added
+    }
+}
+
+fn scan_dir_into(dir: &Path, list: &mut Vec<String>) -> usize {
+    let mut added = 0;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_lowercase())
+                    .unwrap_or_default();
+                if matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "mov") {
+                    let s = p.to_string_lossy().into_owned();
+                    if !list.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
+                        list.push(s);
+                        added += 1;
+                    }
+                }
+            }
+        }
+    }
+    list.truncate(50);
+    added
 }
 
 /// Looks for a tool in `<exe_dir>\tools\<name>.exe` first, then `<exe_dir>\<name>.exe`, then falls back to `PATH`.
