@@ -41,6 +41,18 @@ pub struct OnlineWallpaper {
     pub mp4_url: String,
 }
 
+fn normalize_repo_url(url: &str) -> String {
+    for prefix in [
+        "https://github.com/Not-RK/livewall-win11/releases/download/wallpapers-v1/",
+        "https://github.com/Not-RK/livewall-win11/raw/main/assets/wallpapers/",
+    ] {
+        if let Some(file) = url.strip_prefix(prefix) {
+            return format!("https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/assets/wallpapers/{file}");
+        }
+    }
+    url.to_string()
+}
+
 pub fn load_embedded_store() -> Vec<OnlineWallpaper> {
     let s = EMBEDDED_STORE_JSON.trim_start_matches('\u{feff}');
     serde_json::from_str::<Vec<OnlineWallpaper>>(s).unwrap_or_default()
@@ -50,8 +62,11 @@ pub fn fetch_curated_store() -> Result<Vec<OnlineWallpaper>, String> {
     if let Ok(resp) = agent().get(CDN_STORE_URL).call() {
         if let Ok(text) = resp.into_string() {
             let s = text.trim_start_matches('\u{feff}');
-            if let Ok(items) = serde_json::from_str::<Vec<OnlineWallpaper>>(s) {
+            if let Ok(mut items) = serde_json::from_str::<Vec<OnlineWallpaper>>(s) {
                 if !items.is_empty() {
+                    for it in &mut items {
+                        it.mp4_url = normalize_repo_url(&it.mp4_url);
+                    }
                     return Ok(items);
                 }
             }
