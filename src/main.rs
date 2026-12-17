@@ -108,6 +108,10 @@ fn apply_active_mode(st: &mut AppState, _tray_hwnd: HWND) {
                     let cached = ffmpeg::get_cached_path(orig_path);
                     if cached.exists() {
                         player.start(&cached.to_string_lossy());
+                    } else if orig_path.to_lowercase().ends_with(".gif") {
+                        if let Some(mp4) = ffmpeg::convert_gif_to_mp4(orig_path) {
+                            player.start(&mp4);
+                        }
                     } else {
                         player.start(orig_path);
                     }
@@ -126,6 +130,10 @@ fn apply_active_mode(st: &mut AppState, _tray_hwnd: HWND) {
             let cached = ffmpeg::get_cached_path(orig_path);
             if cached.exists() {
                 player.start(&cached.to_string_lossy());
+            } else if orig_path.to_lowercase().ends_with(".gif") {
+                if let Some(mp4) = ffmpeg::convert_gif_to_mp4(orig_path) {
+                    player.start(&mp4);
+                }
             } else {
                 player.start(orig_path);
             }
@@ -414,7 +422,7 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         IDM_OPEN_UI => open_ui_window(),
         IDM_SELECT => {
             if let Some(file) = rfd::FileDialog::new()
-                .add_filter("Video Files", &["mp4", "mkv", "webm", "mov"])
+                .add_filter("Animated Wallpapers", &["mp4", "mkv", "webm", "mov", "gif", "m4v", "avi", "wmv"])
                 .pick_file()
             {
                 apply_wallpaper_path(hwnd, file.to_string_lossy().into_owned());

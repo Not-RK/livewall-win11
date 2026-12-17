@@ -252,6 +252,7 @@ impl LiveWallApp {
         ctx: &egui::Context,
         id: &str,
         thumb_url: &str,
+        mp4_url: &str,
     ) -> Option<TextureHandle> {
         let key = format!("online:{id}");
         if let Some(cached) = self.thumbs.get(&key) {
@@ -274,8 +275,12 @@ impl LiveWallApp {
                 }
             }
         } else {
-            ensure_online_thumb_async(id.to_string(), thumb_url.to_string());
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            if !thumb_url.is_empty() {
+                ensure_online_thumb_async(id.to_string(), thumb_url.to_string());
+            } else if !mp4_url.is_empty() {
+                ffmpeg::ensure_remote_thumb_async(mp4_url.to_string(), thumb_file);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
         None
     }
@@ -483,7 +488,7 @@ impl eframe::App for LiveWallApp {
                             .clicked()
                         {
                             if let Some(file) = rfd::FileDialog::new()
-                                .add_filter("Video Files", &["mp4", "mkv", "webm", "mov"])
+                                .add_filter("Animated Wallpapers", &["mp4", "mkv", "webm", "mov", "gif", "m4v", "avi", "wmv"])
                                 .pick_file()
                             {
                                 self.apply_wallpaper(file.to_string_lossy().into_owned());
@@ -906,7 +911,7 @@ impl LiveWallApp {
             for chunk in items_clone.chunks(3) {
                 ui.columns(3, |cols| {
                     for (i, item) in chunk.iter().enumerate() {
-                        let tex = self.get_or_load_online_thumb(ctx, &item.id, &item.thumb_url);
+                        let tex = self.get_or_load_online_thumb(ctx, &item.id, &item.thumb_url, &item.mp4_url);
                         let short_title: String = if item.title.chars().count() > 26 {
                             format!("{}...", item.title.chars().take(23).collect::<String>())
                         } else {

@@ -135,7 +135,7 @@ fn scan_dir_into(dir: &Path, list: &mut Vec<String>) -> usize {
                     .and_then(|e| e.to_str())
                     .map(|e| e.to_lowercase())
                     .unwrap_or_default();
-                if matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "mov") {
+                if matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "mov" | "gif" | "m4v" | "avi" | "wmv") {
                     let s = p.to_string_lossy().into_owned();
                     if !list.iter().any(|x| x.eq_ignore_ascii_case(&s)) {
                         list.push(s);

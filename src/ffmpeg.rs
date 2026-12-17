@@ -13,7 +13,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const IDLE_PRIORITY_CLASS: u32 = 0x00000040;
 pub const WM_CACHE_READY: u32 = 0x8000 + 2;
 
-static THUMB_QUEUE: OnceLock<mpsc::Sender<String>> = OnceLock::new();
+static THUMB_QUEUE: OnceLock<mpsc::Sender<(String, PathBuf)>> = OnceLock::new();
 
 pub enum CompressEvent {
     Progress(f32),
@@ -71,13 +71,25 @@ pub fn ensure_thumbnail_async(input_path: String) {
     if thumb.exists() || !Path::new(&input_path).exists() {
         return;
     }
+    enqueue_thumb_job(input_path, thumb);
+}
 
+pub fn ensure_remote_thumb_async(mp4_url: String, dest: PathBuf) {
+    if dest.exists() || mp4_url.is_empty() {
+        return;
+    }
+    enqueue_thumb_job(mp4_url, dest);
+}
+
+fn enqueue_thumb_job(source: String, dest: PathBuf) {
     let tx = THUMB_QUEUE.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<String>();
+        let (tx, rx) = mpsc::channel::<(String, PathBuf)>();
         std::thread::spawn(move || {
-            for path in rx {
-                let thumb = get_thumb_path(&path);
-                if thumb.exists() || !Path::new(&path).exists() {
+            for (src, thumb) in rx {
+                if thumb.exists() {
+                    continue;
+                }
+                if !src.starts_with("http") && !Path::new(&src).exists() {
                     continue;
                 }
                 let ffmpeg_bin = find_tool("ffmpeg");
@@ -91,7 +103,7 @@ pub fn ensure_thumbnail_async(input_path: String) {
                         "-ss",
                         "00:00:01",
                         "-i",
-                        &path,
+                        &src,
                         "-vframes",
                         "1",
                         "-vf",
@@ -112,7 +124,55 @@ pub fn ensure_thumbnail_async(input_path: String) {
         tx
     });
 
-    let _ = tx.send(input_path);
+    let _ = tx.send((source, dest));
+}
+
+/// Converts an animated .gif into a native Media Foundation-compatible .mp4 loop in cache.
+pub fn convert_gif_to_mp4(gif_path: &str) -> Option<String> {
+    let mut hasher = DefaultHasher::new();
+    gif_path.hash(&mut hasher);
+    if let Ok(meta) = fs::metadata(gif_path) {
+        meta.len().hash(&mut hasher);
+    }
+    let out = cache_dir().join(format!("{:x}_gif.mp4", hasher.finish()));
+    if out.exists() {
+        return Some(out.to_string_lossy().into_owned());
+    }
+
+    let ffmpeg_bin = find_tool("ffmpeg");
+    let tmp = out.with_extension("tmp.mp4");
+    let tmp_str = tmp.to_string_lossy().into_owned();
+    let status = Command::new(&ffmpeg_bin)
+        .args([
+            "-y",
+            "-threads",
+            "2",
+            "-i",
+            gif_path,
+            "-movflags",
+            "+faststart",
+            "-pix_fmt",
+            "yuv420p",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "19",
+            "-an",
+            &tmp_str,
+        ])
+        .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
+        .status();
+
+    if matches!(status, Ok(s) if s.success()) && tmp.exists() && fs::rename(&tmp, &out).is_ok() {
+        Some(out.to_string_lossy().into_owned())
+    } else {
+        let _ = fs::remove_file(&tmp);
+        None
+    }
 }
 
 pub fn probe_video_height(input_path: &str) -> Option<u32> {
