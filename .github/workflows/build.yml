@@ -1,0 +1,32 @@
+name: Build LiveWall (Windows 11)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package LiveWall
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\livewall.exe dist\livewall.exe
+          Compress-Archive -Path dist\livewall.exe -DestinationPath LiveWall-Windows11.zip -Force
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiveWall-Windows11
+          path: LiveWall-Windows11.zip
