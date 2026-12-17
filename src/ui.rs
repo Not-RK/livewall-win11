@@ -1,9 +1,11 @@
 use crate::config::{set_startup, AppConfig};
 use crate::desktop::{enumerate_monitors, MonitorRect};
 use crate::ffmpeg;
+use crate::online::{download_video, search_online, OnlineWallpaper};
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
@@ -13,6 +15,17 @@ pub const WM_UI_RELOAD_CONFIG: u32 = 0x8000 + 21;
 pub const WM_UI_APPLY_WALLPAPER: u32 = 0x8000 + 22;
 
 const SHADERS: [&str; 3] = ["Nebula Drift", "Synthwave Grid", "Aurora Pulse"];
+
+#[derive(PartialEq)]
+enum Tab {
+    Library,
+    Online,
+}
+
+enum OnlineEvent {
+    SearchDone(Result<Vec<OnlineWallpaper>, String>),
+    DownloadDone(Result<String, String>),
+}
 
 fn notify_daemon(msg: u32, wparam: usize) {
     unsafe {
@@ -28,8 +41,8 @@ pub fn run_ui() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LiveWall — Windows 11 Live Wallpaper")
-            .with_inner_size([860.0, 620.0])
-            .with_min_inner_size([620.0, 480.0]),
+            .with_inner_size([880.0, 640.0])
+            .with_min_inner_size([640.0, 480.0]),
         ..Default::default()
     };
 
@@ -45,6 +58,12 @@ struct LiveWallApp {
     monitors: Vec<MonitorRect>,
     selected_monitor: usize,
     thumbs: HashMap<String, Option<TextureHandle>>,
+    tab: Tab,
+    search_query: String,
+    direct_url: String,
+    online_items: Vec<OnlineWallpaper>,
+    online_busy: bool,
+    online_rx: Option<Receiver<OnlineEvent>>,
     status_note: String,
 }
 
@@ -72,6 +91,12 @@ impl LiveWallApp {
             monitors,
             selected_monitor: 0,
             thumbs: HashMap::new(),
+            tab: Tab::Library,
+            search_query: "space nebula loop".to_string(),
+            direct_url: String::new(),
+            online_items: Vec::new(),
+            online_busy: false,
+            online_rx: None,
             status_note: "Native Windows Media Foundation · iGPU Accelerated".to_string(),
         }
     }
@@ -103,7 +128,30 @@ impl LiveWallApp {
         self.config.save();
         notify_daemon(WM_UI_RELOAD_CONFIG, 0);
         notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
-        self.status_note = format!("Active Shader: {name} (Mouse + Audio Reactive)");
+        self.status_note = format!("Active Shader: {name} (D3D11 Mouse + Audio Reactive)");
+    }
+
+    fn start_online_search(&mut self) {
+        let q = self.search_query.clone();
+        let (tx, rx) = mpsc::channel();
+        self.online_rx = Some(rx);
+        self.online_busy = true;
+        self.status_note = format!("Searching online wallpapers for '{q}'...");
+        std::thread::spawn(move || {
+            let res = search_online(&q);
+            let _ = tx.send(OnlineEvent::SearchDone(res));
+        });
+    }
+
+    fn start_online_download(&mut self, url: String, title: String) {
+        let (tx, rx) = mpsc::channel();
+        self.online_rx = Some(rx);
+        self.online_busy = true;
+        self.status_note = format!("Downloading '{title}'...");
+        std::thread::spawn(move || {
+            let res = download_video(&url, &title).map(|p| p.to_string_lossy().into_owned());
+            let _ = tx.send(OnlineEvent::DownloadDone(res));
+        });
     }
 
     fn get_or_load_thumb(&mut self, ctx: &egui::Context, video_path: &str) -> Option<TextureHandle> {
@@ -131,6 +179,29 @@ impl LiveWallApp {
 
 impl eframe::App for LiveWallApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(ref rx) = self.online_rx {
+            if let Ok(ev) = rx.try_recv() {
+                self.online_busy = false;
+                self.online_rx = None;
+                match ev {
+                    OnlineEvent::SearchDone(Ok(items)) => {
+                        self.status_note = format!("Found {} online MP4 wallpaper(s)", items.len());
+                        self.online_items = items;
+                    }
+                    OnlineEvent::SearchDone(Err(e)) => {
+                        self.status_note = e;
+                    }
+                    OnlineEvent::DownloadDone(Ok(path)) => {
+                        self.apply_wallpaper(path);
+                        self.tab = Tab::Library;
+                    }
+                    OnlineEvent::DownloadDone(Err(e)) => {
+                        self.status_note = e;
+                    }
+                }
+            }
+        }
+
         let accent = Color32::from_rgb(59, 130, 246);
         let card_bg = Color32::from_rgb(28, 31, 40);
         let border_col = Color32::from_rgb(46, 51, 64);
@@ -146,11 +217,28 @@ impl eframe::App for LiveWallApp {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("LiveWall").size(22.0).strong().color(Color32::WHITE));
                         ui.label(
-                            RichText::new("Windows 11 Native Video & Reactive Shader Wallpaper")
+                            RichText::new("Windows 11 Native Video & D3D11 Shader Wallpaper")
                                 .size(12.0)
                                 .color(Color32::from_rgb(156, 163, 175)),
                         );
                     });
+
+                    ui.add_space(20.0);
+                    if ui
+                        .selectable_label(self.tab == Tab::Library, RichText::new("Library").size(14.0))
+                        .clicked()
+                    {
+                        self.tab = Tab::Library;
+                    }
+                    if ui
+                        .selectable_label(self.tab == Tab::Online, RichText::new("Online Discover").size(14.0))
+                        .clicked()
+                    {
+                        self.tab = Tab::Online;
+                        if self.online_items.is_empty() && !self.online_busy {
+                            self.start_online_search();
+                        }
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
@@ -222,6 +310,130 @@ impl eframe::App for LiveWallApp {
                     .inner_margin(egui::Margin::same(18.0)),
             )
             .show(ctx, |ui| {
+                if self.tab == Tab::Online {
+                    egui::Frame::none()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0, border_col))
+                        .rounding(12.0)
+                        .inner_margin(14.0)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Search Online Live Wallpapers (Open Archive Feed)")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Categories:").size(12.0).color(Color32::from_rgb(156, 163, 175)));
+                                let cats = [
+                                    ("Space", "space nebula loop"),
+                                    ("Cyberpunk", "cyberpunk neon loop"),
+                                    ("Anime", "anime loop animation"),
+                                    ("Nature", "nature waterfall loop"),
+                                    ("Abstract", "abstract 3d loop"),
+                                ];
+                                let mut picked_cat: Option<&str> = None;
+                                for (label, q) in cats {
+                                    if ui
+                                        .add_enabled(!self.online_busy, egui::Button::new(label).rounding(12.0))
+                                        .clicked()
+                                    {
+                                        picked_cat = Some(q);
+                                    }
+                                }
+                                if let Some(q) = picked_cat {
+                                    self.search_query = q.to_string();
+                                    self.start_online_search();
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.search_query)
+                                        .desired_width(340.0)
+                                        .hint_text("Search e.g. cyberpunk, space, anime, nature"),
+                                );
+                                if ui
+                                    .add_enabled(
+                                        !self.online_busy,
+                                        egui::Button::new("Search").fill(accent).rounding(6.0),
+                                    )
+                                    .clicked()
+                                {
+                                    self.start_online_search();
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.direct_url)
+                                        .desired_width(340.0)
+                                        .hint_text("Or paste direct .mp4 / .webm URL"),
+                                );
+                                if ui
+                                    .add_enabled(
+                                        !self.online_busy && !self.direct_url.trim().is_empty(),
+                                        egui::Button::new("Download & Apply").rounding(6.0),
+                                    )
+                                    .clicked()
+                                {
+                                    let u = self.direct_url.trim().to_string();
+                                    self.start_online_download(u, "custom_url".to_string());
+                                }
+                            });
+                        });
+
+                    ui.add_space(12.0);
+                    egui::Frame::none()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0, border_col))
+                        .rounding(12.0)
+                        .inner_margin(14.0)
+                        .show(ui, |ui| {
+                            if self.online_busy {
+                                ui.label("Loading...");
+                            } else if self.online_items.is_empty() {
+                                ui.label("No results yet. Click Search above.");
+                            } else {
+                                let mut dl_req: Option<(String, String)> = None;
+                                egui::ScrollArea::vertical().show(ui, |ui| {
+                                    for item in &self.online_items {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(&item.title)
+                                                    .size(13.0)
+                                                    .color(Color32::WHITE),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new("Download & Apply")
+                                                                .rounding(6.0),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        dl_req = Some((
+                                                            item.mp4_url.clone(),
+                                                            item.id.clone(),
+                                                        ));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.separator();
+                                    }
+                                });
+                                if let Some((u, id)) = dl_req {
+                                    self.start_online_download(u, id);
+                                }
+                            }
+                        });
+                    return;
+                }
+
                 // Settings + Multi-Monitor Card
                 egui::Frame::none()
                     .fill(card_bg)
@@ -310,7 +522,7 @@ impl eframe::App for LiveWallApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Interactive Shaders (Mouse + Audio Reactive)")
+                                RichText::new("Interactive D3D11 Shaders (Mouse + Audio Reactive)")
                                     .size(14.0)
                                     .strong()
                                     .color(Color32::WHITE),
@@ -320,11 +532,13 @@ impl eframe::App for LiveWallApp {
                                 for s in SHADERS.iter().rev() {
                                     let active = self.config.active_shader.as_deref() == Some(*s);
                                     let btn = egui::Button::new(
-                                        RichText::new(*s)
-                                            .size(12.0)
-                                            .color(Color32::WHITE),
+                                        RichText::new(*s).size(12.0).color(Color32::WHITE),
                                     )
-                                    .fill(if active { accent } else { Color32::from_rgb(42, 47, 60) })
+                                    .fill(if active {
+                                        accent
+                                    } else {
+                                        Color32::from_rgb(42, 47, 60)
+                                    })
                                     .rounding(6.0);
                                     if ui.add(btn).clicked() {
                                         picked_shader = Some(*s);
@@ -356,7 +570,7 @@ impl eframe::App for LiveWallApp {
 
                         if self.config.recent_wallpapers.is_empty() {
                             ui.label(
-                                RichText::new("No videos yet. Click '+ Select Video' above to add one.")
+                                RichText::new("No videos yet. Click '+ Select Video' or 'Online Discover'.")
                                     .color(Color32::from_rgb(156, 163, 175)),
                             );
                         } else {

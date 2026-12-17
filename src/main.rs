@@ -5,6 +5,7 @@ mod config;
 mod desktop;
 mod ffmpeg;
 mod media;
+mod online;
 mod shader;
 mod ui;
 

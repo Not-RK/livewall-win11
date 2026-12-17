@@ -1,236 +1,362 @@
-use crate::desktop::find_desktop_workerw;
-use eframe::egui::{self, Color32, Pos2, Stroke};
+use crate::desktop::create_wallpaper_host;
+use std::ffi::c_void;
 use std::time::Instant;
-use windows::core::w;
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::core::{s, w, PCSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDeviceAndSwapChain, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_MAP_WRITE_DISCARD, D3D11_SDK_VERSION, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_MODE_DESC, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGISwapChain, DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, GetSystemMetrics, SetParent, SetWindowPos, HWND_BOTTOM,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW,
+    DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, PostQuitMessage,
+    RegisterClassW, SetTimer, TranslateMessage, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    WM_DESTROY, WM_TIMER, WNDCLASSW,
 };
 
-struct AudioMeter {
-    meter: Option<IAudioMeterInformation>,
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShaderParams {
+    time: f32,
+    mx: f32,
+    my: f32,
+    audio: f32,
+    width: f32,
+    height: f32,
+    _pad0: f32,
+    _pad1: f32,
 }
 
-impl AudioMeter {
-    fn new() -> Self {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let meter = CoCreateInstance::<_, IMMDeviceEnumerator>(
-                &MMDeviceEnumerator,
-                None,
-                CLSCTX_ALL,
-            )
-            .ok()
-            .and_then(|en| en.GetDefaultAudioEndpoint(eRender, eConsole).ok())
-            .and_then(|dev| dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
-            Self { meter }
-        }
+const VS_SRC: &str = r#"
+struct VSOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+VSOut main(uint id : SV_VertexID) {
+    VSOut o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.uv = uv;
+    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+"#;
+
+const PS_NEBULA: &str = r#"
+cbuffer Params : register(b0) {
+    float time; float mx; float my; float audio;
+    float width; float height; float pad0; float pad1;
+};
+float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
+    float aspect = width / max(height, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    float2 m = (float2(mx, my) - 0.5) * float2(aspect, 1.0);
+    float3 col = float3(0.02, 0.03, 0.07);
+    for (int i = 0; i < 4; i++) {
+        float fi = (float)i;
+        float2 c = float2(sin(time * (0.3 + fi * 0.11) + fi * 1.7), cos(time * (0.25 + fi * 0.09) + fi * 2.1)) * 0.32;
+        c += m * (0.12 + fi * 0.03);
+        float d = length(p - c);
+        float glow = (0.045 + audio * 0.045) / (d * d + 0.02);
+        float3 tint = (i == 0) ? float3(0.22, 0.50, 0.96) : (i == 1) ? float3(0.66, 0.33, 0.97) : (i == 2) ? float3(0.92, 0.28, 0.60) : float3(0.06, 0.72, 0.51);
+        col += tint * glow * 0.35;
+    }
+    return float4(saturate(col), 1.0);
+}
+"#;
+
+const PS_SYNTHWAVE: &str = r#"
+cbuffer Params : register(b0) {
+    float time; float mx; float my; float audio;
+    float width; float height; float pad0; float pad1;
+};
+float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
+    float aspect = width / max(height, 1.0);
+    float hy = 0.52 + (my - 0.5) * 0.06;
+    float3 col = lerp(float3(0.04, 0.02, 0.10), float3(0.18, 0.04, 0.24), saturate(uv.y / hy));
+    float2 sunPos = float2(0.5 + (mx - 0.5) * 0.08, hy - 0.06);
+    float2 dSun = (uv - sunPos) * float2(aspect, 1.0);
+    float rSun = 0.17 + audio * 0.035;
+    if (length(dSun) < rSun && uv.y < hy) {
+        float stripe = step(0.18, frac((uv.y - sunPos.y) * 28.0 - time * 0.4));
+        col = lerp(float3(0.98, 0.45, 0.09), float3(0.95, 0.18, 0.45), saturate((uv.y - (sunPos.y - rSun)) / (rSun * 2.0))) * (0.35 + 0.65 * stripe);
+    }
+    if (uv.y >= hy) {
+        float z = max(uv.y - hy, 0.002);
+        float gx = (uv.x - sunPos.x) / z;
+        float gy = 1.0 / z + time * 2.2;
+        float lineX = smoothstep(0.06, 0.0, abs(frac(gx * 0.45) - 0.5));
+        float lineY = smoothstep(0.08, 0.0, abs(frac(gy * 0.35) - 0.5));
+        float grid = max(lineX, lineY) * saturate(z * 4.5);
+        col = float3(0.04, 0.02, 0.09) + float3(0.92, 0.28, 0.60) * grid * (0.7 + audio * 0.8);
+    }
+    return float4(saturate(col), 1.0);
+}
+"#;
+
+const PS_AURORA: &str = r#"
+cbuffer Params : register(b0) {
+    float time; float mx; float my; float audio;
+    float width; float height; float pad0; float pad1;
+};
+float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
+    float3 col = float3(0.02, 0.04, 0.08);
+    for (int i = 0; i < 3; i++) {
+        float fi = (float)i;
+        float wave = sin(uv.x * (4.0 + fi) + time * (0.5 + fi * 0.18) + mx * 3.0) * (0.08 + audio * 0.08);
+        float yCenter = 0.35 + fi * 0.13 + (my - 0.5) * 0.08 + wave;
+        float band = exp(-abs(uv.y - yCenter) * (16.0 - audio * 5.0));
+        float3 tint = (i == 0) ? float3(0.06, 0.78, 0.55) : (i == 1) ? float3(0.22, 0.74, 0.97) : float3(0.55, 0.36, 0.96);
+        col += tint * band * (0.55 + audio * 0.6);
+    }
+    return float4(saturate(col), 1.0);
+}
+"#;
+
+struct D3DState {
+    context: ID3D11DeviceContext,
+    swap_chain: IDXGISwapChain,
+    rtv: ID3D11RenderTargetView,
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    cb: ID3D11Buffer,
+    width: f32,
+    height: f32,
+    start: Instant,
+    meter: Option<IAudioMeterInformation>,
+    smooth_audio: f32,
+}
+
+static mut D3D: Option<D3DState> = None;
+
+fn compile_shader(src: &str, target: PCSTR) -> Option<ID3DBlob> {
+    let mut blob: Option<ID3DBlob> = None;
+    unsafe {
+        D3DCompile(
+            src.as_ptr() as *const c_void,
+            src.len(),
+            None,
+            None,
+            None,
+            s!("main"),
+            target,
+            0,
+            0,
+            &mut blob,
+            None,
+        )
+        .ok()?;
+    }
+    blob
+}
+
+unsafe fn init_d3d(hwnd: HWND, shader_name: &str) -> Option<D3DState> {
+    let w = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1280) as u32;
+    let h = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(720) as u32;
+
+    let desc = DXGI_SWAP_CHAIN_DESC {
+        BufferDesc: DXGI_MODE_DESC {
+            Width: w,
+            Height: h,
+            RefreshRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            ..Default::default()
+        },
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        OutputWindow: hwnd,
+        Windowed: true.into(),
+        SwapEffect: DXGI_SWAP_EFFECT_DISCARD,
+        Flags: 0,
+    };
+
+    let mut swap_chain: Option<IDXGISwapChain> = None;
+    let mut device: Option<ID3D11Device> = None;
+    let mut context: Option<ID3D11DeviceContext> = None;
+
+    D3D11CreateDeviceAndSwapChain(
+        None,
+        D3D_DRIVER_TYPE_HARDWARE,
+        None,
+        Default::default(),
+        None,
+        D3D11_SDK_VERSION,
+        Some(&desc),
+        Some(&mut swap_chain),
+        Some(&mut device),
+        None,
+        Some(&mut context),
+    )
+    .ok()?;
+
+    let swap_chain = swap_chain?;
+    let device = device?;
+    let context = context?;
+
+    let back_buf: ID3D11Texture2D = swap_chain.GetBuffer(0).ok()?;
+    let mut rtv: Option<ID3D11RenderTargetView> = None;
+    device.CreateRenderTargetView(&back_buf, None, Some(&mut rtv)).ok()?;
+    let rtv = rtv?;
+
+    let vs_blob = compile_shader(VS_SRC, s!("vs_5_0"))?;
+    let ps_src = match shader_name {
+        "Synthwave Grid" => PS_SYNTHWAVE,
+        "Aurora Pulse" => PS_AURORA,
+        _ => PS_NEBULA,
+    };
+    let ps_blob = compile_shader(ps_src, s!("ps_5_0"))?;
+
+    let vs_bytes = std::slice::from_raw_parts(vs_blob.GetBufferPointer() as *const u8, vs_blob.GetBufferSize());
+    let ps_bytes = std::slice::from_raw_parts(ps_blob.GetBufferPointer() as *const u8, ps_blob.GetBufferSize());
+
+    let mut vs: Option<ID3D11VertexShader> = None;
+    let mut ps: Option<ID3D11PixelShader> = None;
+    device.CreateVertexShader(vs_bytes, None, Some(&mut vs)).ok()?;
+    device.CreatePixelShader(ps_bytes, None, Some(&mut ps)).ok()?;
+
+    let cb_desc = D3D11_BUFFER_DESC {
+        ByteWidth: std::mem::size_of::<ShaderParams>() as u32,
+        Usage: D3D11_USAGE_DYNAMIC,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        ..Default::default()
+    };
+    let mut cb: Option<ID3D11Buffer> = None;
+    device.CreateBuffer(&cb_desc, None, Some(&mut cb)).ok()?;
+
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let meter = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        .ok()
+        .and_then(|en| en.GetDefaultAudioEndpoint(eRender, eConsole).ok())
+        .and_then(|dev| dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
+
+    Some(D3DState {
+        context,
+        swap_chain,
+        rtv,
+        vs: vs?,
+        ps: ps?,
+        cb: cb?,
+        width: w as f32,
+        height: h as f32,
+        start: Instant::now(),
+        meter,
+        smooth_audio: 0.0,
+    })
+}
+
+unsafe fn render_frame(st: &mut D3DState) {
+    let raw_peak = st
+        .meter
+        .as_ref()
+        .and_then(|m| m.GetPeakValue().ok())
+        .unwrap_or(0.0);
+    st.smooth_audio = st.smooth_audio * 0.8 + raw_peak * 0.2;
+
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let mx = (pt.x as f32 / st.width).clamp(0.0, 1.0);
+    let my = (pt.y as f32 / st.height).clamp(0.0, 1.0);
+
+    let params = ShaderParams {
+        time: st.start.elapsed().as_secs_f32(),
+        mx,
+        my,
+        audio: st.smooth_audio,
+        width: st.width,
+        height: st.height,
+        _pad0: 0.0,
+        _pad1: 0.0,
+    };
+
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    if st
+        .context
+        .Map(&st.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
+        .is_ok()
+    {
+        std::ptr::copy_nonoverlapping(&params, mapped.pData as *mut ShaderParams, 1);
+        st.context.Unmap(&st.cb, 0);
     }
 
-    fn peak(&self) -> f32 {
-        if let Some(ref m) = self.meter {
-            unsafe { m.GetPeakValue().unwrap_or(0.0) }
-        } else {
-            0.0
+    let vp = D3D11_VIEWPORT {
+        TopLeftX: 0.0,
+        TopLeftY: 0.0,
+        Width: st.width,
+        Height: st.height,
+        MinDepth: 0.0,
+        MaxDepth: 1.0,
+    };
+
+    st.context.OMSetRenderTargets(Some(&[Some(st.rtv.clone())]), None);
+    st.context.RSSetViewports(Some(&[vp]));
+    st.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    st.context.VSSetShader(&st.vs, None);
+    st.context.PSSetShader(&st.ps, None);
+    st.context.PSSetConstantBuffers(0, Some(&[Some(st.cb.clone())]));
+    st.context.Draw(3, 0);
+    let _ = st.swap_chain.Present(1, 0);
+}
+
+unsafe extern "system" fn shader_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_TIMER if wparam.0 == 1 => {
+            if let Some(ref mut st) = D3D {
+                render_frame(st);
+            }
+            LRESULT(0)
         }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
 pub fn run_shader(shader_name: String) {
-    let (vx, vy, vw, vh) = unsafe {
-        (
-            GetSystemMetrics(SM_XVIRTUALSCREEN) as f32,
-            GetSystemMetrics(SM_YVIRTUALSCREEN) as f32,
-            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1280) as f32,
-            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(720) as f32,
-        )
-    };
-
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("LiveWallShaderHost")
-            .with_decorations(false)
-            .with_position([vx, vy])
-            .with_inner_size([vw, vh]),
-        ..Default::default()
-    };
-
-    let _ = eframe::run_native(
-        "LiveWallShaderHost",
-        options,
-        Box::new(move |_cc| Ok(Box::new(ShaderApp::new(shader_name)))),
-    );
-}
-
-struct ShaderApp {
-    name: String,
-    start: Instant,
-    audio: AudioMeter,
-    smooth_audio: f32,
-    attached: bool,
-}
-
-impl ShaderApp {
-    fn new(name: String) -> Self {
-        Self {
-            name,
-            start: Instant::now(),
-            audio: AudioMeter::new(),
-            smooth_audio: 0.0,
-            attached: false,
-        }
-    }
-
-    fn attach_to_desktop(&mut self) {
-        if self.attached {
-            return;
-        }
-        unsafe {
-            if let Ok(hwnd) = FindWindowW(None, w!("LiveWallShaderHost")) {
-                if !hwnd.0.is_null() {
-                    if let Some(parent) = find_desktop_workerw() {
-                        let _ = SetParent(hwnd, parent);
-                    }
-                    let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-                    let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND_BOTTOM,
-                        0,
-                        0,
-                        vw,
-                        vh,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                    self.attached = true;
-                }
-            }
-        }
-        let _ = HWND::default();
-    }
-}
-
-impl eframe::App for ShaderApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.attach_to_desktop();
-
-        let t = self.start.elapsed().as_secs_f32();
-        let raw_peak = self.audio.peak();
-        self.smooth_audio = self.smooth_audio * 0.8 + raw_peak * 0.2;
-
-        let (mx, my) = unsafe {
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1) as f32;
-            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) as f32;
-            ((pt.x as f32 / vw).clamp(0.0, 1.0), (pt.y as f32 / vh).clamp(0.0, 1.0))
+    unsafe {
+        let hinstance = GetModuleHandleW(None).unwrap_or_default();
+        let class_name = w!("LiveWallD3DShaderHost");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(shader_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
         };
+        RegisterClassW(&wc);
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(8, 10, 18)))
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                let painter = ui.painter_at(rect);
+        let Some(host_hwnd) = create_wallpaper_host(class_name) else {
+            return;
+        };
+        D3D = init_d3d(host_hwnd, &shader_name);
+        SetTimer(host_hwnd, 1, 33, None);
 
-                match self.name.as_str() {
-                    "Synthwave Grid" => draw_synthwave(&painter, rect, t, mx, my, self.smooth_audio),
-                    "Aurora Pulse" => draw_aurora(&painter, rect, t, mx, my, self.smooth_audio),
-                    _ => draw_nebula(&painter, rect, t, mx, my, self.smooth_audio),
-                }
-            });
-
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
-    }
-}
-
-fn draw_nebula(painter: &egui::Painter, rect: egui::Rect, t: f32, mx: f32, my: f32, audio: f32) {
-    let w = rect.width();
-    let h = rect.height();
-    let orbs = [
-        (0.28, 0.35, 0.30, Color32::from_rgba_unmultiplied(59, 130, 246, 55), 0.7),
-        (0.72, 0.55, 0.34, Color32::from_rgba_unmultiplied(168, 85, 247, 50), 0.9),
-        (0.50, 0.65, 0.28, Color32::from_rgba_unmultiplied(236, 72, 153, 45), 1.1),
-    ];
-
-    for (i, (bx, by, br, col, spd)) in orbs.iter().enumerate() {
-        let px = rect.left() + w * (bx + 0.06 * (t * spd + i as f32).sin() + (mx - 0.5) * 0.08);
-        let py = rect.top() + h * (by + 0.06 * (t * spd * 0.8 + i as f32).cos() + (my - 0.5) * 0.08);
-        let r = h * br * (1.0 + audio * 0.45);
-        for layer in 0..4 {
-            let frac = 1.0 - layer as f32 * 0.22;
-            painter.circle_filled(Pos2::new(px, py), r * frac, *col);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
-    }
-}
-
-fn draw_synthwave(painter: &egui::Painter, rect: egui::Rect, t: f32, mx: f32, my: f32, audio: f32) {
-    let w = rect.width();
-    let h = rect.height();
-    let horizon_y = rect.top() + h * (0.52 + (my - 0.5) * 0.05);
-    let sun_x = rect.left() + w * (0.5 + (mx - 0.5) * 0.06);
-    let sun_r = h * (0.17 + audio * 0.04);
-
-    painter.circle_filled(
-        Pos2::new(sun_x, horizon_y - sun_r * 0.35),
-        sun_r,
-        Color32::from_rgb(249, 115, 22),
-    );
-    painter.rect_filled(
-        egui::Rect::from_min_max(Pos2::new(rect.left(), horizon_y), rect.max),
-        0.0,
-        Color32::from_rgb(14, 10, 28),
-    );
-
-    let grid_col = Color32::from_rgba_unmultiplied(236, 72, 153, (120.0 + audio * 120.0) as u8);
-    for i in -12..=12 {
-        let top_x = sun_x + i as f32 * (w * 0.035);
-        let bot_x = sun_x + i as f32 * (w * 0.16);
-        painter.line_segment(
-            [Pos2::new(top_x, horizon_y), Pos2::new(bot_x, rect.bottom())],
-            Stroke::new(1.5, grid_col),
-        );
-    }
-
-    for row in 0..12 {
-        let phase = ((row as f32 / 12.0) + (t * 0.35)) % 1.0;
-        let y = horizon_y + (rect.bottom() - horizon_y) * (phase * phase);
-        painter.line_segment(
-            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-            Stroke::new(1.2, grid_col),
-        );
-    }
-}
-
-fn draw_aurora(painter: &egui::Painter, rect: egui::Rect, t: f32, mx: f32, my: f32, audio: f32) {
-    let w = rect.width();
-    let h = rect.height();
-    let colors = [
-        Color32::from_rgba_unmultiplied(16, 185, 129, 75),
-        Color32::from_rgba_unmultiplied(56, 189, 248, 65),
-        Color32::from_rgba_unmultiplied(139, 92, 246, 55),
-    ];
-
-    for (band, col) in colors.iter().enumerate() {
-        let mut pts = Vec::with_capacity(40);
-        for step in 0..40 {
-            let x_norm = step as f32 / 39.0;
-            let x = rect.left() + w * x_norm;
-            let wave = (x_norm * 5.0 + t * (0.6 + band as f32 * 0.2) + mx * 2.0).sin();
-            let y = rect.top()
-                + h * (0.35 + band as f32 * 0.12 + (my - 0.5) * 0.08)
-                + wave * h * (0.07 + audio * 0.09);
-            pts.push(Pos2::new(x, y));
-        }
-        painter.add(egui::Shape::line(
-            pts,
-            Stroke::new(26.0 + audio * 20.0, *col),
-        ));
+        D3D = None;
     }
 }

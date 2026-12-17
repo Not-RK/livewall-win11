@@ -62,6 +62,12 @@ pub fn thumbs_dir() -> PathBuf {
     dir
 }
 
+pub fn downloads_dir() -> PathBuf {
+    let dir = app_data_dir().join("downloads");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
 pub fn config_path() -> PathBuf {
     app_data_dir().join("config.json")
 }
