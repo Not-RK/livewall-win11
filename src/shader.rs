@@ -3,7 +3,7 @@ use std::time::Instant;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, InvalidateRect, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    BeginPaint, EndPaint, GetDC, ReleaseDC, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
@@ -14,8 +14,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
-    PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, MSG, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW,
+    PostQuitMessage, RegisterClassW, SetTimer, SetWindowPos, TranslateMessage, HWND_TOP, MSG,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW,
 };
 
 const BUF_W: i32 = 384;
@@ -189,6 +190,40 @@ fn render_aurora(buf: &mut [u32], t: f32, mx: f32, my: f32, audio: f32) {
     }
 }
 
+unsafe fn blit_renderer(hwnd: HWND, hdc: windows::Win32::Graphics::Gdi::HDC) {
+    if let Some(ref ren) = RENDERER {
+        let mut rc = windows::Win32::Foundation::RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: BUF_W,
+                biHeight: -BUF_H,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        StretchDIBits(
+            hdc,
+            0,
+            0,
+            (rc.right - rc.left).max(1),
+            (rc.bottom - rc.top).max(1),
+            0,
+            0,
+            BUF_W,
+            BUF_H,
+            Some(ren.pixels.as_ptr() as *const _),
+            &bmi,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+}
+
 unsafe extern "system" fn shader_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -201,43 +236,17 @@ unsafe extern "system" fn shader_wnd_proc(
             if let Some(ref mut ren) = RENDERER {
                 ren.update_frame();
             }
-            let _ = InvalidateRect(hwnd, None, false);
+            let hdc = GetDC(hwnd);
+            if !hdc.0.is_null() {
+                blit_renderer(hwnd, hdc);
+                let _ = ReleaseDC(hwnd, hdc);
+            }
             LRESULT(0)
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
-            if let Some(ref ren) = RENDERER {
-                let mut rc = windows::Win32::Foundation::RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                let bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: BUF_W,
-                        biHeight: -BUF_H,
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: BI_RGB.0,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                StretchDIBits(
-                    hdc,
-                    0,
-                    0,
-                    rc.right - rc.left,
-                    rc.bottom - rc.top,
-                    0,
-                    0,
-                    BUF_W,
-                    BUF_H,
-                    Some(ren.pixels.as_ptr() as *const _),
-                    &bmi,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-            }
+            blit_renderer(hwnd, hdc);
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
@@ -264,6 +273,15 @@ pub fn run_shader(shader_name: String) {
         let Some(host_hwnd) = create_wallpaper_host(class_name) else {
             return;
         };
+        let _ = SetWindowPos(
+            host_hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
         let mut ren = ShaderRenderer::new(shader_name);
         ren.update_frame();
         RENDERER = Some(ren);
