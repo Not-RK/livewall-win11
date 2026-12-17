@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetSystemMetrics, GetWindowRect, IsWindowVisible,
     PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
     ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, HWND_TOPMOST,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOZORDER, SW_HIDE, SW_SHOW, WM_CLOSE, WM_COMMAND,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WM_CLOSE, WM_COMMAND,
     WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WS_SYSMENU,
     WS_VISIBLE,
 };
@@ -167,7 +167,7 @@ pub unsafe fn toggle_panel(panel: HWND, config: &AppConfig) {
             (sy - h - 56).max(0),
             0,
             0,
-            SWP_NOZORDER,
+            SWP_NOZORDER | SWP_NOSIZE,
         );
         let _ = ShowWindow(panel, SW_SHOW);
         let _ = SetForegroundWindow(panel);
