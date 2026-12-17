@@ -123,6 +123,142 @@ pub fn fetch_motionbgs_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
     Ok(items)
 }
 
+/// Fetches live wallpapers (.mp4 + .webp/.jpg thumbs) from WallpaperWaves.
+pub fn fetch_wallpaperwaves_page(query: &str, page: u32) -> Result<Vec<OnlineWallpaper>, String> {
+    let q = query.trim();
+    let url = if q.is_empty() {
+        if page <= 1 {
+            "https://wallpaperwaves.com/".to_string()
+        } else {
+            format!("https://wallpaperwaves.com/page/{page}/")
+        }
+    } else if page <= 1 {
+        format!("https://wallpaperwaves.com/?s={}", q.replace(' ', "+"))
+    } else {
+        format!("https://wallpaperwaves.com/page/{page}/?s={}", q.replace(' ', "+"))
+    };
+
+    let html = agent()
+        .get(&url)
+        .call()
+        .map_err(|e| format!("WallpaperWaves error: {e}"))?
+        .into_string()
+        .map_err(|e| format!("Read error: {e}"))?;
+
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    let marker = "https://wallpaperwaves.com/wp-content/uploads/";
+
+    for part in html.split(marker).skip(1) {
+        let Some(end) = part.find("-preview.mp4") else {
+            continue;
+        };
+        let rel = &part[..end]; // e.g. "2026/12/cozy-frogs-and-green-plants"
+        if rel.contains('"') || rel.contains('<') || rel.len() > 140 {
+            continue;
+        }
+        let slug = rel.rsplit('/').next().unwrap_or(rel);
+        if !seen.insert(slug.to_string()) {
+            continue;
+        }
+
+        let title = slug
+            .split('-')
+            .map(|w| {
+                let mut ch = w.chars();
+                match ch.next() {
+                    Some(c) => format!("{}{}", c.to_uppercase(), ch.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        let mp4_url = format!("{marker}{rel}-preview.mp4");
+        let thumb_url = format!("{marker}{rel}-wallpaperwaves-com-768x432.webp");
+
+        items.push(OnlineWallpaper {
+            id: format!("ww_{slug}"),
+            title,
+            category: "WallpaperWaves".to_string(),
+            thumb_url,
+            mp4_url,
+        });
+
+        if items.len() >= 24 {
+            break;
+        }
+    }
+
+    Ok(items)
+}
+
+/// Fetches live wallpapers (.mp4 + .webp thumbs) from LivelyWallpaper.app.
+pub fn fetch_livelyapp_page(query: &str, page: u32) -> Result<Vec<OnlineWallpaper>, String> {
+    let q = query.trim();
+    let url = if page <= 1 {
+        "https://livelywallpaper.app/live-wallpapers/".to_string()
+    } else {
+        format!("https://livelywallpaper.app/live-wallpapers/page/{page}/")
+    };
+
+    let html = agent()
+        .get(&url)
+        .call()
+        .map_err(|e| format!("LivelyApp error: {e}"))?
+        .into_string()
+        .map_err(|e| format!("Read error: {e}"))?;
+
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    let marker = "https://cdn.livelywallpaper.app/wallpapers/";
+
+    for part in html.split(marker).skip(1) {
+        let Some(end) = part.find("/preview.mp4") else {
+            continue;
+        };
+        let slug = &part[..end];
+        if slug.contains('"') || slug.contains('/') || slug.len() > 100 {
+            continue;
+        }
+        if !q.is_empty() && !slug.to_lowercase().contains(&q.to_lowercase()) {
+            continue;
+        }
+        if !seen.insert(slug.to_string()) {
+            continue;
+        }
+
+        let title = slug
+            .split('-')
+            .map(|w| {
+                let mut ch = w.chars();
+                match ch.next() {
+                    Some(c) => format!("{}{}", c.to_uppercase(), ch.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        let mp4_url = format!("{marker}{slug}/preview.mp4");
+        let thumb_url = format!("https://cdn.livelywallpaper.app/images/wallpapers/library/{slug}-640.webp");
+
+        items.push(OnlineWallpaper {
+            id: format!("lv_{slug}"),
+            title,
+            category: "LivelyApp".to_string(),
+            thumb_url,
+            mp4_url,
+        });
+
+        if items.len() >= 24 {
+            break;
+        }
+    }
+
+    Ok(items)
+}
+
 pub fn get_online_thumb_path(id: &str) -> PathBuf {
     let safe: String = id
         .chars()

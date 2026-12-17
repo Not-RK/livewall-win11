@@ -3,8 +3,8 @@ use crate::desktop::{enumerate_monitors, MonitorRect};
 use crate::ffmpeg::{self, CompressEvent, VideoStats};
 use crate::online::{
     download_video_with_progress, ensure_online_thumb_async, fetch_curated_store,
-    fetch_motionbgs_page, get_online_thumb_path, load_embedded_store, DownloadEvent,
-    OnlineWallpaper,
+    fetch_livelyapp_page, fetch_motionbgs_page, fetch_wallpaperwaves_page, get_online_thumb_path,
+    load_embedded_store, DownloadEvent, OnlineWallpaper,
 };
 use crate::updater::{self, UpdateInfo, CURRENT_VERSION};
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
@@ -45,6 +45,14 @@ enum LibFilter {
     MyAdded,
     Downloaded,
     Favorites,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum OnlineSource {
+    MyRepo,
+    MotionBgs,
+    WallpaperWaves,
+    LivelyApp,
 }
 
 enum OnlineEvent {
@@ -153,7 +161,7 @@ struct LiveWallApp {
     direct_url: String,
     online_items: Vec<OnlineWallpaper>,
     online_busy: bool,
-    online_is_store: bool,
+    online_source: OnlineSource,
     store_cat_filter: String,
     online_page: u32,
     downloading_id: Option<String>,
@@ -197,7 +205,7 @@ impl LiveWallApp {
             direct_url: String::new(),
             online_items: Vec::new(),
             online_busy: false,
-            online_is_store: false,
+            online_source: OnlineSource::MyRepo,
             store_cat_filter: "All".to_string(),
             online_page: 1,
             downloading_id: None,
@@ -303,7 +311,7 @@ impl LiveWallApp {
     }
 
     fn start_curated_store(&mut self) {
-        self.online_is_store = true;
+        self.online_source = OnlineSource::MyRepo;
         self.store_cat_filter = "All".to_string();
         self.online_items = load_embedded_store();
         self.status_note = format!("My Repo Store ({} wallpapers)", self.online_items.len());
@@ -317,33 +325,52 @@ impl LiveWallApp {
     }
 
     fn start_online_search(&mut self) {
-        self.online_is_store = false;
+        if self.online_source == OnlineSource::MyRepo {
+            self.start_curated_store();
+            return;
+        }
         self.online_page = 1;
+        let src = self.online_source;
         let q = self.search_query.clone();
         let (tx, rx) = mpsc::channel();
         self.online_rx = Some(rx);
         self.online_busy = true;
-        self.status_note = if q.trim().is_empty() {
-            "Loading MotionBGs...".to_string()
-        } else {
-            format!("Searching '{q}'...")
+        self.status_note = match src {
+            OnlineSource::MotionBgs => format!("Loading MotionBGs..."),
+            OnlineSource::WallpaperWaves => format!("Loading WallpaperWaves..."),
+            OnlineSource::LivelyApp => format!("Loading LivelyApp..."),
+            OnlineSource::MyRepo => String::new(),
         };
         std::thread::spawn(move || {
-            let res = fetch_motionbgs_page(&q, 1);
+            let res = match src {
+                OnlineSource::MotionBgs => fetch_motionbgs_page(&q, 1),
+                OnlineSource::WallpaperWaves => fetch_wallpaperwaves_page(&q, 1),
+                OnlineSource::LivelyApp => fetch_livelyapp_page(&q, 1),
+                OnlineSource::MyRepo => fetch_curated_store(),
+            };
             let _ = tx.send(OnlineEvent::SearchDone(res, false));
         });
     }
 
     fn start_online_load_more(&mut self) {
+        if self.online_source == OnlineSource::MyRepo {
+            return;
+        }
         self.online_page += 1;
         let page = self.online_page;
+        let src = self.online_source;
         let q = self.search_query.clone();
         let (tx, rx) = mpsc::channel();
         self.online_rx = Some(rx);
         self.online_busy = true;
         self.status_note = format!("Loading page {page}...");
         std::thread::spawn(move || {
-            let res = fetch_motionbgs_page(&q, page);
+            let res = match src {
+                OnlineSource::MotionBgs => fetch_motionbgs_page(&q, page),
+                OnlineSource::WallpaperWaves => fetch_wallpaperwaves_page(&q, page),
+                OnlineSource::LivelyApp => fetch_livelyapp_page(&q, page),
+                OnlineSource::MyRepo => Ok(Vec::new()),
+            };
             let _ = tx.send(OnlineEvent::SearchDone(res, true));
         });
     }
@@ -1120,45 +1147,35 @@ impl LiveWallApp {
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let tr_active = !self.online_is_store && self.search_query.is_empty();
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Trending").color(if tr_active { Color32::WHITE } else { pal.text }))
-                                .fill(if tr_active { pal.accent } else { pal.pill_bg })
-                                .rounding(14.0),
-                        )
-                        .clicked()
-                    {
-                        self.search_query.clear();
-                        self.start_online_search();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("My Repo Store (59)").color(if self.online_is_store { Color32::WHITE } else { pal.text }))
-                                .fill(if self.online_is_store { pal.accent } else { pal.pill_bg })
-                                .rounding(14.0),
-                        )
-                        .clicked()
-                    {
-                        self.start_curated_store();
-                    }
-                    for (lbl, q) in [("Anime", "anime"), ("Cyberpunk", "cyberpunk"), ("Gaming", "gaming"), ("Space", "space"), ("Nature", "nature")] {
-                        let active = !self.online_is_store && self.search_query == q;
+                    ui.label(RichText::new("Source:").size(12.0).color(pal.subtext));
+                    for (src, lbl) in [
+                        (OnlineSource::MyRepo, "My Repo (59)"),
+                        (OnlineSource::MotionBgs, "MotionBGs"),
+                        (OnlineSource::WallpaperWaves, "WallpaperWaves"),
+                        (OnlineSource::LivelyApp, "LivelyApp"),
+                    ] {
+                        let active = self.online_source == src;
                         if ui
                             .add(
-                                egui::Button::new(RichText::new(lbl).color(if active { Color32::WHITE } else { pal.text }))
-                                    .fill(if active { pal.accent } else { pal.pill_bg })
-                                    .rounding(14.0),
+                                egui::Button::new(
+                                    RichText::new(lbl)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(if active { Color32::WHITE } else { pal.text }),
+                                )
+                                .fill(if active { pal.accent } else { pal.pill_bg })
+                                .rounding(14.0),
                             )
                             .clicked()
                         {
-                            self.search_query = q.to_string();
+                            self.online_source = src;
+                            self.online_items.clear();
                             self.start_online_search();
                         }
                     }
                 });
-                if self.online_is_store {
-                    ui.add_space(6.0);
+                ui.add_space(6.0);
+                if self.online_source == OnlineSource::MyRepo {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Category:").size(11.5).color(pal.subtext));
                         for cat in ["All", "Cars", "Characters", "Abstract", "Misc"] {
@@ -1172,6 +1189,24 @@ impl LiveWallApp {
                                 .clicked()
                             {
                                 self.store_cat_filter = cat.to_string();
+                            }
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Tags:").size(11.5).color(pal.subtext));
+                        for (lbl, q) in [("Trending", ""), ("Anime", "anime"), ("Cyberpunk", "cyberpunk"), ("Gaming", "gaming"), ("Space", "space"), ("Nature", "nature")] {
+                            let active = self.search_query == q;
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(lbl).size(11.5).color(if active { Color32::WHITE } else { pal.text }))
+                                        .fill(if active { pal.accent } else { pal.pill_bg })
+                                        .rounding(12.0),
+                                )
+                                .clicked()
+                            {
+                                self.search_query = q.to_string();
+                                self.start_online_search();
                             }
                         }
                     });
@@ -1227,13 +1262,19 @@ impl LiveWallApp {
             return;
         }
 
+        let sq = self.search_query.trim().to_lowercase();
         let items_clone: Vec<OnlineWallpaper> = self
             .online_items
             .iter()
             .filter(|item| {
-                !self.online_is_store
-                    || self.store_cat_filter == "All"
-                    || item.category.eq_ignore_ascii_case(&self.store_cat_filter)
+                if self.online_source == OnlineSource::MyRepo {
+                    let cat_ok = self.store_cat_filter == "All"
+                        || item.category.eq_ignore_ascii_case(&self.store_cat_filter);
+                    let q_ok = sq.is_empty() || item.title.to_lowercase().contains(&sq);
+                    cat_ok && q_ok
+                } else {
+                    true
+                }
             })
             .cloned()
             .collect();
@@ -1286,7 +1327,7 @@ impl LiveWallApp {
                 });
                 ui.add_space(10.0);
             }
-            if !self.online_is_store && !items_clone.is_empty() {
+            if self.online_source != OnlineSource::MyRepo && !items_clone.is_empty() {
                 ui.vertical_centered(|ui| {
                     if ui
                         .add_enabled(
