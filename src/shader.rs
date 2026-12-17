@@ -1,3 +1,4 @@
+use crate::config::AppConfig;
 use crate::desktop::create_wallpaper_host;
 use std::ffi::c_void;
 use std::time::Instant;
@@ -219,6 +220,8 @@ struct D3DState {
     start: Instant,
     meter: Option<IAudioMeterInformation>,
     smooth_audio: f32,
+    mouse_reactive: bool,
+    frame_count: u32,
 }
 
 static mut D3D: Option<D3DState> = None;
@@ -351,10 +354,17 @@ unsafe fn init_dcomp_d3d(hwnd: HWND, shader_name: &str) -> Option<D3DState> {
         start: Instant::now(),
         meter,
         smooth_audio: 0.0,
+        mouse_reactive: AppConfig::load().shader_mouse_reactive,
+        frame_count: 0,
     })
 }
 
 unsafe fn render_frame(st: &mut D3DState) {
+    st.frame_count = st.frame_count.wrapping_add(1);
+    if st.frame_count % 30 == 0 {
+        st.mouse_reactive = AppConfig::load().shader_mouse_reactive;
+    }
+
     let raw_peak = st
         .meter
         .as_ref()
@@ -362,10 +372,13 @@ unsafe fn render_frame(st: &mut D3DState) {
         .unwrap_or(0.0);
     st.smooth_audio = st.smooth_audio * 0.8 + raw_peak * 0.2;
 
-    let mut pt = POINT::default();
-    let _ = GetCursorPos(&mut pt);
-    let mx = (pt.x as f32 / st.width).clamp(0.0, 1.0);
-    let my = (pt.y as f32 / st.height).clamp(0.0, 1.0);
+    let (mx, my) = if st.mouse_reactive {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        ((pt.x as f32 / st.width).clamp(0.0, 1.0), (pt.y as f32 / st.height).clamp(0.0, 1.0))
+    } else {
+        (0.5, 0.5)
+    };
 
     let params = ShaderParams {
         time: st.start.elapsed().as_secs_f32(),

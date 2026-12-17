@@ -21,6 +21,8 @@ pub struct AppConfig {
     pub monitor_wallpapers: HashMap<String, String>,
     #[serde(default)]
     pub active_shader: Option<String>,
+    #[serde(default = "default_true")]
+    pub shader_mouse_reactive: bool,
     pub auto_pause_fullscreen: bool,
     pub auto_pause_battery: bool,
     pub start_with_windows: bool,
@@ -36,12 +38,17 @@ impl Default for AppConfig {
             per_monitor: false,
             monitor_wallpapers: HashMap::new(),
             active_shader: None,
+            shader_mouse_reactive: true,
             auto_pause_fullscreen: true,
             auto_pause_battery: true,
             start_with_windows: false,
             smart_downscale: true,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub fn app_data_dir() -> PathBuf {
