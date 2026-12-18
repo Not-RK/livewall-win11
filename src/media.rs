@@ -12,7 +12,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaEngineClassFactory, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
     MFCreateAttributes, MFCreateDXGIDeviceManager, MFStartup, MF_MEDIA_ENGINE_CALLBACK,
     MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_PLAYBACK_HWND,
-    MF_MEDIA_ENGINE_REAL_TIME_MODE, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
+    MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -127,9 +127,7 @@ impl NativeMediaPlayer {
                 let _ = attrs.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, mgr);
             }
 
-            let Ok(new_engine) =
-                factory.CreateInstance(MF_MEDIA_ENGINE_REAL_TIME_MODE.0 as u32, &attrs)
-            else {
+            let Ok(new_engine) = factory.CreateInstance(0, &attrs) else {
                 return false;
             };
 
@@ -166,9 +164,9 @@ impl NativeMediaPlayer {
         if let Some(ref engine) = self.engine {
             unsafe {
                 let dur = engine.GetDuration();
-                if dur.is_finite() && dur > 0.4 {
+                if dur.is_finite() && dur > 0.5 {
                     let cur = engine.GetCurrentTime();
-                    if cur.is_finite() && cur >= dur - 0.08 {
+                    if cur.is_finite() && cur >= dur - 0.18 {
                         let _ = engine.SetCurrentTime(0.0);
                     }
                 }

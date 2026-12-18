@@ -20,6 +20,9 @@ use ui::{WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SET
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS,
+};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
@@ -222,6 +225,7 @@ fn main() {
     }
 
     unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
         let class_name = w!("LiveWallTrayClass");
         let host_class = w!("LiveWallHostClass");
@@ -272,7 +276,7 @@ fn main() {
 
         add_tray_icon(tray_hwnd);
         SetTimer(tray_hwnd, TIMER_AUTOPAUSE, 750, None);
-        SetTimer(tray_hwnd, TIMER_LOOP, 35, None);
+        SetTimer(tray_hwnd, TIMER_LOOP, 150, None);
         open_ui_window();
 
         let mut msg = MSG::default();
