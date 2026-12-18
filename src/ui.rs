@@ -681,13 +681,13 @@ impl eframe::App for LiveWallApp {
                     .inner_margin(egui::Margin::symmetric(14.0, 9.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if let Some(ref ic) = self.app_icon {
                         ui.add(egui::Image::new(ic).fit_to_exact_size(Vec2::new(22.0, 22.0)).rounding(5.0));
                         ui.add_space(4.0);
                     }
                     ui.label(RichText::new("FerroPane").size(17.5).strong().color(pal.text));
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
 
                     for (t, lbl) in [
                         (NavTab::Library, "Installed"),
@@ -699,12 +699,12 @@ impl eframe::App for LiveWallApp {
                         let active = self.tab == t;
                         let btn = egui::Button::new(
                             RichText::new(lbl)
-                                .size(12.5)
+                                .size(12.0)
                                 .strong()
                                 .color(if active { Color32::WHITE } else { pal.text }),
                         )
                         .fill(if active { pal.accent } else { pal.pill_bg })
-                        .min_size(Vec2::new(72.0, 28.0))
+                        .min_size(Vec2::new(66.0, 28.0))
                         .rounding(8.0);
                         if ui.add(btn).clicked() {
                             self.tab = t;
@@ -712,11 +712,9 @@ impl eframe::App for LiveWallApp {
                                 self.start_online_search();
                             }
                         }
-                        ui.add_space(4.0);
                     }
 
                     if let Some(upd) = self.available_update.clone() {
-                        ui.add_space(6.0);
                         if ui
                             .add_enabled(
                                 !self.update_busy,
@@ -727,6 +725,7 @@ impl eframe::App for LiveWallApp {
                                         .color(Color32::WHITE),
                                 )
                                 .fill(Color32::from_rgb(16, 185, 129))
+                                .min_size(Vec2::new(82.0, 28.0))
                                 .rounding(8.0),
                             )
                             .clicked()
@@ -740,7 +739,7 @@ impl eframe::App for LiveWallApp {
                             .add(
                                 egui::Button::new(RichText::new("+ Folder").size(12.0).color(pal.text))
                                     .fill(pal.pill_bg)
-                                    .min_size(Vec2::new(84.0, 28.0))
+                                    .min_size(Vec2::new(78.0, 28.0))
                                     .rounding(8.0),
                             )
                             .clicked()
@@ -755,12 +754,11 @@ impl eframe::App for LiveWallApp {
                                 self.status_note = format!("Added {added} wallpaper(s)");
                             }
                         }
-                        ui.add_space(6.0);
                         if ui
                             .add(
                                 egui::Button::new(RichText::new("+ Import").size(12.0).strong().color(Color32::WHITE))
                                     .fill(Color32::from_rgb(56, 189, 248))
-                                    .min_size(Vec2::new(84.0, 28.0))
+                                    .min_size(Vec2::new(78.0, 28.0))
                                     .rounding(8.0),
                             )
                             .clicked()
@@ -847,7 +845,7 @@ impl eframe::App for LiveWallApp {
 
                 // Display Selector
                 ui.label(RichText::new("Display").size(11.5).color(pal.subtext));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let all_disp = !self.config.per_monitor;
                     if ui.add(egui::Button::new(RichText::new("All").size(11.5).color(if all_disp { Color32::WHITE } else { pal.text })).fill(if all_disp { pal.accent } else { pal.pill_bg }).rounding(6.0)).clicked() {
                         self.config.per_monitor = false;
@@ -1260,7 +1258,7 @@ impl LiveWallApp {
         ui.add_space(8.0);
 
         // Filter Pills Row
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (f, lbl) in [
                 (LibFilter::All, format!("All ({cnt_all})")),
                 (LibFilter::MyAdded, format!("My Added ({cnt_added})")),
@@ -1342,7 +1340,7 @@ impl LiveWallApp {
             return;
         }
 
-        let cols_count = ((ui.available_width() / 195.0).floor() as usize).clamp(2, 4);
+        let cols_count = ((ui.available_width() / 215.0).floor() as usize).clamp(2, 4);
         let mut to_select: Option<String> = None;
         let mut to_apply: Option<String> = None;
         let mut to_fav: Option<String> = None;
@@ -1469,7 +1467,7 @@ impl LiveWallApp {
             .rounding(12.0)
             .inner_margin(12.0)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Source:").size(12.0).color(pal.subtext));
                     for (src, lbl) in [
                         (OnlineSource::MyRepo, "My Repo (59)"),
@@ -1499,7 +1497,7 @@ impl LiveWallApp {
                 });
                 ui.add_space(6.0);
                 if self.online_source == OnlineSource::MyRepo {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Category:").size(11.5).color(pal.subtext));
                         for cat in ["All", "Cars", "Characters", "Abstract", "Misc"] {
                             let active = self.store_cat_filter == cat;
@@ -1516,7 +1514,7 @@ impl LiveWallApp {
                         }
                     });
                 } else {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Tags:").size(11.5).color(pal.subtext));
                         for (lbl, q) in [("Trending", ""), ("Anime", "anime"), ("Cyberpunk", "cyberpunk"), ("Gaming", "gaming"), ("Space", "space"), ("Nature", "nature")] {
                             let active = self.search_query == q;
@@ -1536,19 +1534,23 @@ impl LiveWallApp {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.search_query).desired_width(280.0).hint_text("Search MotionBGs..."));
-                    if ui.add_enabled(!self.online_busy, egui::Button::new(RichText::new("Search").color(Color32::WHITE)).fill(pal.accent).rounding(8.0)).clicked() {
+                    let sw = (ui.available_width() - 92.0).clamp(160.0, 420.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.search_query).desired_width(sw).hint_text("Search wallpapers..."));
+                    if ui.add_enabled(!self.online_busy, egui::Button::new(RichText::new("Search").color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(80.0, 26.0)).rounding(8.0)).clicked() {
                         self.start_online_search();
                     }
-                    ui.add_space(12.0);
-                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(240.0).hint_text("Paste .mp4 or Web Video URL"));
-                    if ui.add_enabled(!self.online_busy && !self.yt_busy && !self.direct_url.trim().is_empty(), egui::Button::new(if self.yt_busy { "Fetching..." } else { "Download" }).fill(pal.pill_bg).rounding(8.0)).clicked() {
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let uw = (ui.available_width() - 104.0).clamp(160.0, 420.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(uw).hint_text("Paste direct .mp4 or Web Video URL (YouTube, Vimeo, Twitch...)"));
+                    if ui.add_enabled(!self.online_busy && !self.yt_busy && !self.direct_url.trim().is_empty(), egui::Button::new(if self.yt_busy { "Fetching..." } else { "Download" }).fill(pal.pill_bg).min_size(Vec2::new(92.0, 26.0)).rounding(8.0)).clicked() {
                         let u = self.direct_url.trim().to_string();
                         if youtube::is_ytdlp_url(&u) {
                             let (tx, rx) = mpsc::channel();
                             self.yt_rx = Some(rx);
                             self.yt_busy = true;
-                            self.status_note = "Fetching YouTube metadata...".to_string();
+                            self.status_note = "Fetching stream metadata...".to_string();
                             std::thread::spawn(move || {
                                 let res = youtube::fetch_youtube_info(&u);
                                 let _ = tx.send(YoutubeEvent::Meta(res));
@@ -1614,9 +1616,10 @@ impl LiveWallApp {
             .collect();
         let mut dl_req: Option<(String, String, bool)> = None;
         let mut load_more = false;
+        let cols_count = ((ui.available_width() / 225.0).floor() as usize).clamp(2, 3);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for chunk in items_clone.chunks(3) {
-                ui.columns(3, |cols| {
+            for chunk in items_clone.chunks(cols_count) {
+                ui.columns(cols_count, |cols| {
                     for (i, item) in chunk.iter().enumerate() {
                         let tex = self.get_or_load_online_thumb(ctx, &item.id, &item.thumb_url, &item.mp4_url);
                         let is_dl = self.downloading_id.as_deref() == Some(item.id.as_str());
@@ -1647,7 +1650,7 @@ impl LiveWallApp {
                                     ui.label(RichText::new("Downloading...").size(12.0).strong().color(pal.accent));
                                 } else {
                                     ui.horizontal(|ui| {
-                                        let hw = ((w - 6.0) / 2.0).max(60.0);
+                                        let hw = ((w - 8.0) / 2.0).max(48.0);
                                         if ui.add_enabled(!self.online_busy, egui::Button::new("Download").fill(pal.pill_bg).min_size(Vec2::new(hw, 28.0)).rounding(10.0)).clicked() {
                                             dl_req = Some((item.mp4_url.clone(), item.id.clone(), false));
                                         }
@@ -1706,7 +1709,7 @@ impl LiveWallApp {
                 ui.label(RichText::new("Stream from YouTube, Vimeo, Twitch, TikTok, X, Reddit & more directly onto your desktop without downloading.").size(12.0).color(pal.subtext));
                 ui.add_space(10.0);
                 let mut audio_changed = false;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if toggle_row(ui, "Stream Audio (720p MP4)", &mut self.config.yt_stream_audio, pal) {
                         audio_changed = true;
                     }
@@ -1725,7 +1728,8 @@ impl LiveWallApp {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.yt_stream_url).desired_width(360.0).hint_text("https://youtube.com/watch?v=..."));
+                    let uw = (ui.available_width() - 135.0).clamp(180.0, 460.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.yt_stream_url).desired_width(uw).hint_text("https://youtube.com/watch?v=..."));
                     if ui
                         .add_enabled(
                             !self.yt_busy && !self.yt_stream_url.trim().is_empty(),
@@ -1739,7 +1743,7 @@ impl LiveWallApp {
                         let u = self.yt_stream_url.trim().to_string();
                         self.selected_item = Some(u.clone());
                         self.commit_apply_wallpaper(u);
-                        self.status_note = "Resolving YouTube stream...".to_string();
+                        self.status_note = "Resolving stream URL...".to_string();
                     }
                 });
             });
@@ -1756,7 +1760,8 @@ impl LiveWallApp {
                 ui.label(RichText::new("Fetch metadata from any supported site, pick a 15s–30s loopable segment, and save an optimized offline .mp4.").size(12.0).color(pal.subtext));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(360.0).hint_text("Paste YouTube / Vimeo / Twitch / TikTok URL..."));
+                    let uw = (ui.available_width() - 135.0).clamp(180.0, 460.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(uw).hint_text("Paste YouTube / Vimeo / Twitch / TikTok URL..."));
                     if ui
                         .add_enabled(
                             !self.yt_busy && !self.direct_url.trim().is_empty(),
@@ -1771,13 +1776,20 @@ impl LiveWallApp {
                         let (tx, rx) = mpsc::channel();
                         self.yt_rx = Some(rx);
                         self.yt_busy = true;
-                        self.status_note = "Fetching YouTube metadata...".to_string();
+                        self.status_note = "Fetching stream metadata...".to_string();
                         std::thread::spawn(move || {
                             let res = youtube::fetch_youtube_info(&u);
                             let _ = tx.send(YoutubeEvent::Meta(res));
                         });
                     }
                 });
+                if self.yt_busy {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(&self.status_note).size(12.0).color(Color32::from_rgb(56, 189, 248)));
+                    });
+                }
             });
     }
 
