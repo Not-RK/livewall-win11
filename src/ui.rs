@@ -23,6 +23,7 @@ pub const WM_UI_PLAY_PAUSE: u32 = 0x8000 + 20;
 pub const WM_UI_RELOAD_CONFIG: u32 = 0x8000 + 21;
 pub const WM_UI_APPLY_WALLPAPER: u32 = 0x8000 + 22;
 pub const WM_UI_SET_SPEED: u32 = 0x8000 + 23;
+pub const WM_UI_SET_AUDIO: u32 = 0x8000 + 24;
 
 const SHADERS: [(&str, &str, Color32); 6] = [
     ("Nebula Drift", "Deep-space glowing orbs · Audio + Mouse", Color32::from_rgb(59, 130, 246)),
@@ -1704,6 +1705,25 @@ impl LiveWallApp {
                 ui.label(RichText::new("YouTube Live Stream (0 MB Disk)").size(16.0).strong().color(pal.text));
                 ui.label(RichText::new("Stream long 1hr+ ambient, lofi, or scenic YouTube videos directly onto your desktop without downloading.").size(12.0).color(pal.subtext));
                 ui.add_space(10.0);
+                let mut audio_changed = false;
+                ui.horizontal(|ui| {
+                    if toggle_row(ui, "Stream Audio (720p MP4)", &mut self.config.yt_stream_audio, pal) {
+                        audio_changed = true;
+                    }
+                    if self.config.yt_stream_audio {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("Volume:").size(12.0).color(pal.subtext));
+                        if ui.add(egui::Slider::new(&mut self.config.yt_stream_volume, 0.0..=1.0).show_value(false)).changed() {
+                            audio_changed = true;
+                        }
+                        ui.label(RichText::new(format!("{}%", (self.config.yt_stream_volume * 100.0).round() as u32)).size(11.5).color(pal.text));
+                    }
+                });
+                if audio_changed {
+                    self.config.save();
+                    notify_daemon(WM_UI_SET_AUDIO, 0);
+                }
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.yt_stream_url).desired_width(360.0).hint_text("https://youtube.com/watch?v=..."));
                     if ui

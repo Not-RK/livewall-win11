@@ -259,12 +259,17 @@ pub fn download_youtube_segment(
     Ok(final_path.to_string_lossy().into_owned())
 }
 
-pub fn resolve_stream_url(url: &str) -> Result<String, String> {
+pub fn resolve_stream_url(url: &str, with_audio: bool) -> Result<String, String> {
     let ytdlp = ensure_ytdlp()?;
+    let fmt = if with_audio {
+        "b[height<=1080][ext=mp4][acodec!=none][vcodec!=none]/b[ext=mp4][acodec!=none]/b"
+    } else {
+        "bv*[height<=1080][ext=mp4]/b[height<=1080][ext=mp4]/b[height<=1080]"
+    };
     let out = Command::new(&ytdlp)
         .args([
             "-f",
-            "bv*[height<=1080][ext=mp4]/b[height<=1080][ext=mp4]/b[height<=1080]",
+            fmt,
             "-g",
             "--no-playlist",
             "--no-warnings",

@@ -29,6 +29,10 @@ pub struct AppConfig {
     pub dark_mode: bool,
     #[serde(default = "default_one")]
     pub playback_speed: f32,
+    #[serde(default)]
+    pub yt_stream_audio: bool,
+    #[serde(default = "default_vol")]
+    pub yt_stream_volume: f32,
     pub auto_pause_fullscreen: bool,
     pub auto_pause_battery: bool,
     pub start_with_windows: bool,
@@ -48,6 +52,8 @@ impl Default for AppConfig {
             shader_mouse_reactive: true,
             dark_mode: true,
             playback_speed: 1.0,
+            yt_stream_audio: false,
+            yt_stream_volume: 0.7,
             auto_pause_fullscreen: true,
             auto_pause_battery: true,
             start_with_windows: false,
@@ -62,6 +68,10 @@ fn default_true() -> bool {
 
 fn default_one() -> f32 {
     1.0
+}
+
+fn default_vol() -> f32 {
+    0.7
 }
 
 pub fn app_data_dir() -> PathBuf {

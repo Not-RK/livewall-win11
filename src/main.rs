@@ -16,12 +16,17 @@ use ffmpeg::WM_CACHE_READY;
 use media::NativeMediaPlayer;
 use std::cell::RefCell;
 use std::process::{Child, Command};
-use ui::{WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SET_SPEED};
+use ui::{
+    WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SET_AUDIO,
+    WM_UI_SET_SPEED,
+};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS,
+    GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
@@ -115,9 +120,10 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
                 if let Some(ref orig_path) = path_opt {
                     if youtube::is_youtube_url(orig_path) {
                         let yt_url = orig_path.clone();
+                        let with_audio = st.config.yt_stream_audio;
                         let hwnd_raw = tray_hwnd.0 as isize;
                         std::thread::spawn(move || {
-                            if let Ok(stream) = youtube::resolve_stream_url(&yt_url) {
+                            if let Ok(stream) = youtube::resolve_stream_url(&yt_url, with_audio) {
                                 let payload = Box::into_raw(Box::new((yt_url, stream)));
                                 unsafe {
                                     let _ = PostMessageW(
@@ -132,13 +138,13 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
                     } else {
                         let cached = ffmpeg::get_cached_path(orig_path);
                         if cached.exists() {
-                            player.start(&cached.to_string_lossy(), spd);
+                            player.start(&cached.to_string_lossy(), spd, true, 0.0);
                         } else if orig_path.to_lowercase().ends_with(".gif") {
                             if let Some(mp4) = ffmpeg::convert_gif_to_mp4(orig_path) {
-                                player.start(&mp4, spd);
+                                player.start(&mp4, spd, true, 0.0);
                             }
                         } else {
-                            player.start(orig_path, spd);
+                            player.start(orig_path, spd, true, 0.0);
                         }
                     }
                 }
@@ -156,9 +162,10 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
         if let Some(ref orig_path) = path_opt {
             if youtube::is_youtube_url(orig_path) {
                 let yt_url = orig_path.clone();
+                let with_audio = st.config.yt_stream_audio;
                 let hwnd_raw = tray_hwnd.0 as isize;
                 std::thread::spawn(move || {
-                    if let Ok(stream) = youtube::resolve_stream_url(&yt_url) {
+                    if let Ok(stream) = youtube::resolve_stream_url(&yt_url, with_audio) {
                         let payload = Box::into_raw(Box::new((yt_url, stream)));
                         unsafe {
                             let _ = PostMessageW(
@@ -173,13 +180,13 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
             } else {
                 let cached = ffmpeg::get_cached_path(orig_path);
                 if cached.exists() {
-                    player.start(&cached.to_string_lossy(), spd);
+                    player.start(&cached.to_string_lossy(), spd, true, 0.0);
                 } else if orig_path.to_lowercase().ends_with(".gif") {
                     if let Some(mp4) = ffmpeg::convert_gif_to_mp4(orig_path) {
-                        player.start(&mp4, spd);
+                        player.start(&mp4, spd, true, 0.0);
                     }
                 } else {
-                    player.start(orig_path, spd);
+                    player.start(orig_path, spd, true, 0.0);
                 }
             }
         }
@@ -225,7 +232,18 @@ fn main() {
     }
 
     unsafe {
-        let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+        // Opt out of Windows 11 EcoQoS/Power Throttling so wallpaper stays smooth when mouse is idle.
+        let power_state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        let _ = SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &power_state as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
         let class_name = w!("LiveWallTrayClass");
         let host_class = w!("LiveWallHostClass");
@@ -388,6 +406,21 @@ unsafe extern "system" fn tray_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_UI_SET_AUDIO => {
+            STATE.with(|s| {
+                if let Some(ref mut st) = *s.borrow_mut() {
+                    st.config = AppConfig::load();
+                    let muted = !st.config.yt_stream_audio;
+                    let vol = st.config.yt_stream_volume;
+                    for slot in &mut st.slots {
+                        if slot.source_path.as_deref().map(youtube::is_youtube_url).unwrap_or(false) {
+                            slot.player.set_audio(muted, vol);
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_STREAM_READY => {
             if lparam.0 != 0 {
                 let pair = Box::from_raw(lparam.0 as *mut (String, String));
@@ -395,9 +428,11 @@ unsafe extern "system" fn tray_wnd_proc(
                 STATE.with(|s| {
                     if let Some(ref mut st) = *s.borrow_mut() {
                         let spd = st.config.playback_speed;
+                        let muted = !st.config.yt_stream_audio;
+                        let vol = st.config.yt_stream_volume;
                         for slot in &mut st.slots {
                             if slot.source_path.as_deref() == Some(yt_url.as_str()) {
-                                slot.player.start(&stream_url, spd);
+                                slot.player.start(&stream_url, spd, muted, vol);
                             }
                         }
                     }
@@ -416,7 +451,7 @@ unsafe extern "system" fn tray_wnd_proc(
                             let spd = st.config.playback_speed;
                             for slot in &mut st.slots {
                                 if slot.source_path.as_deref() == Some(orig_path.as_str()) {
-                                    slot.player.start(&cached_str, spd);
+                                    slot.player.start(&cached_str, spd, true, 0.0);
                                 }
                             }
                         }
