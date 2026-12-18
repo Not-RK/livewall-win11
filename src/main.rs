@@ -9,6 +9,7 @@ mod online;
 mod shader;
 mod ui;
 mod updater;
+mod youtube;
 
 use config::{set_startup, AppConfig};
 use ffmpeg::WM_CACHE_READY;

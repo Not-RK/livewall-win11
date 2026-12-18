@@ -7,6 +7,7 @@ use crate::online::{
     load_embedded_store, DownloadEvent, OnlineWallpaper,
 };
 use crate::updater::{self, UpdateInfo, CURRENT_VERSION};
+use crate::youtube::{self, YoutubeMeta, DEFAULT_LOOP_LEN_SECS, MAX_DIRECT_DURATION_SECS};
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
 use std::collections::HashMap;
 use std::path::Path;
@@ -57,6 +58,19 @@ enum OnlineSource {
 
 enum OnlineEvent {
     SearchDone(Result<Vec<OnlineWallpaper>, String>, bool),
+}
+
+enum YoutubeEvent {
+    Meta(Result<YoutubeMeta, String>),
+    Downloaded(Result<String, String>, bool),
+}
+
+struct YoutubeImportState {
+    meta: YoutubeMeta,
+    trim_enabled: bool,
+    start_secs: f64,
+    len_secs: f64,
+    compress: bool,
 }
 
 struct DownloadProgressState {
@@ -189,6 +203,9 @@ struct LiveWallApp {
     update_busy: bool,
     update_rx: Option<Receiver<UpdateEvent>>,
     update_msg: String,
+    yt_busy: bool,
+    yt_rx: Option<Receiver<YoutubeEvent>>,
+    yt_modal: Option<YoutubeImportState>,
     status_note: String,
 }
 
@@ -244,6 +261,9 @@ impl LiveWallApp {
             update_busy: false,
             update_rx: Some(urx),
             update_msg: format!("Version v{CURRENT_VERSION}"),
+            yt_busy: false,
+            yt_rx: None,
+            yt_modal: None,
             status_note: "Media Foundation · iGPU".to_string(),
         }
     }
@@ -522,8 +542,45 @@ impl eframe::App for LiveWallApp {
         }
 
         // Poll online search events
-        if self.online_busy || self.update_busy || self.download_state.is_some() {
+        if self.online_busy || self.update_busy || self.yt_busy || self.download_state.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+        if let Some(ref rx) = self.yt_rx {
+            if let Ok(ev) = rx.try_recv() {
+                self.yt_busy = false;
+                self.yt_rx = None;
+                match ev {
+                    YoutubeEvent::Meta(Ok(meta)) => {
+                        let long = meta.duration_secs > MAX_DIRECT_DURATION_SECS;
+                        let len_secs = if long {
+                            DEFAULT_LOOP_LEN_SECS
+                        } else {
+                            meta.duration_secs.max(1.0)
+                        };
+                        let start_secs = if long { meta.suggested_start_secs } else { 0.0 };
+                        self.yt_modal = Some(YoutubeImportState {
+                            meta,
+                            trim_enabled: long,
+                            start_secs,
+                            len_secs,
+                            compress: true,
+                        });
+                        self.status_note = "YouTube ready".to_string();
+                    }
+                    YoutubeEvent::Meta(Err(e)) => self.status_note = e,
+                    YoutubeEvent::Downloaded(Ok(path), apply_after) => {
+                        self.config.add_recent(&path);
+                        self.config.save();
+                        ffmpeg::ensure_thumbnail_async(path.clone());
+                        if apply_after {
+                            self.commit_apply_wallpaper(path);
+                        } else {
+                            self.status_note = "Saved YouTube wallpaper to Library".to_string();
+                        }
+                    }
+                    YoutubeEvent::Downloaded(Err(e), _) => self.status_note = e,
+                }
+            }
         }
         if let Some(ref rx) = self.online_rx {
             if let Ok(ev) = rx.try_recv() {
@@ -961,6 +1018,156 @@ impl LiveWallApp {
                 ds.cancel.store(true, Ordering::Relaxed);
             }
         }
+
+        if let Some(mut yt) = self.yt_modal.take() {
+            let mut close = false;
+            let mut start_dl: Option<bool> = None;
+            egui::Window::new("YouTube Live Wallpaper")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .frame(
+                    egui::Frame::window(&ctx.style())
+                        .fill(pal.card_bg)
+                        .stroke(Stroke::new(1.0, pal.accent))
+                        .rounding(14.0)
+                        .inner_margin(18.0),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(440.0);
+                    ui.label(RichText::new(&yt.meta.title).size(14.0).strong().color(pal.text));
+                    let mins = (yt.meta.duration_secs / 60.0).floor() as u32;
+                    let secs = (yt.meta.duration_secs % 60.0).round() as u32;
+                    ui.label(
+                        RichText::new(format!("Duration: {mins:02}:{secs:02}"))
+                            .size(12.0)
+                            .color(pal.subtext),
+                    );
+                    ui.add_space(8.0);
+                    if yt.meta.duration_secs > MAX_DIRECT_DURATION_SECS {
+                        ui.label(
+                            RichText::new(format!(
+                                "Exceeds {MAX_DIRECT_DURATION_SECS:.0}s live-wallpaper limit — trim a short loopable segment:"
+                            ))
+                            .size(12.5)
+                            .color(pal.accent),
+                        );
+                        ui.add_space(6.0);
+                    }
+                    ui.checkbox(&mut yt.trim_enabled, "Trim short loop segment (fast partial download)");
+                    if yt.trim_enabled {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Start (s):").size(12.0).color(pal.subtext));
+                            let max_s = (yt.meta.duration_secs - 5.0).max(0.0);
+                            ui.add(egui::DragValue::new(&mut yt.start_secs).range(0.0..=max_s).speed(1.0));
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Length:").size(12.0).color(pal.subtext));
+                            for len in [15.0_f64, 25.0, 30.0] {
+                                let active = (yt.len_secs - len).abs() < 0.5;
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(format!("{len:.0}s"))
+                                                .size(11.5)
+                                                .color(if active { Color32::WHITE } else { pal.text }),
+                                        )
+                                        .fill(if active { pal.accent } else { pal.pill_bg })
+                                        .rounding(8.0),
+                                    )
+                                    .clicked()
+                                {
+                                    yt.len_secs = len;
+                                }
+                            }
+                        });
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(if yt.meta.has_heatmap {
+                                        "Auto-Pick Best Loop (Most Replayed)"
+                                    } else {
+                                        "Auto-Pick Best Loop (Skip Intro)"
+                                    })
+                                    .size(11.5),
+                                )
+                                .fill(pal.pill_bg)
+                                .rounding(8.0),
+                            )
+                            .clicked()
+                        {
+                            yt.start_secs = yt.meta.suggested_start_secs;
+                            yt.len_secs = DEFAULT_LOOP_LEN_SECS;
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.checkbox(
+                        &mut yt.compress,
+                        "Optimize for Live Wallpaper (1080p · 30fps · Smooth Loop)",
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Download & Apply").color(Color32::WHITE))
+                                    .fill(pal.accent)
+                                    .rounding(8.0)
+                                    .min_size(Vec2::new(140.0, 32.0)),
+                            )
+                            .clicked()
+                        {
+                            start_dl = Some(true);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("Download Only")
+                                    .fill(pal.pill_bg)
+                                    .rounding(8.0)
+                                    .min_size(Vec2::new(115.0, 32.0)),
+                            )
+                            .clicked()
+                        {
+                            start_dl = Some(false);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("Cancel")
+                                    .fill(pal.pill_bg)
+                                    .rounding(8.0)
+                                    .min_size(Vec2::new(80.0, 32.0)),
+                            )
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+            if let Some(apply_after) = start_dl {
+                let trim = if yt.trim_enabled {
+                    let end = (yt.start_secs + yt.len_secs).min(yt.meta.duration_secs.max(yt.start_secs + 1.0));
+                    Some((yt.start_secs, end))
+                } else {
+                    None
+                };
+                let url = yt.meta.url.clone();
+                let title = yt.meta.title.clone();
+                let compress = yt.compress;
+                let (tx, rx) = mpsc::channel();
+                self.yt_rx = Some(rx);
+                self.yt_busy = true;
+                self.status_note = if compress {
+                    "Downloading & optimizing YouTube loop...".to_string()
+                } else {
+                    "Downloading YouTube video...".to_string()
+                };
+                std::thread::spawn(move || {
+                    let res = youtube::download_youtube_segment(&url, &title, trim, compress);
+                    let _ = tx.send(YoutubeEvent::Downloaded(res, apply_after));
+                });
+            } else if !close {
+                self.yt_modal = Some(yt);
+            }
+        }
     }
 
     fn draw_library_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, pal: &Palette) {
@@ -1249,10 +1456,21 @@ impl LiveWallApp {
                         self.start_online_search();
                     }
                     ui.add_space(12.0);
-                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(240.0).hint_text("Paste direct .mp4 URL"));
-                    if ui.add_enabled(!self.online_busy && !self.direct_url.trim().is_empty(), egui::Button::new("Download").fill(pal.pill_bg).rounding(8.0)).clicked() {
+                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(240.0).hint_text("Paste .mp4 or YouTube URL"));
+                    if ui.add_enabled(!self.online_busy && !self.yt_busy && !self.direct_url.trim().is_empty(), egui::Button::new(if self.yt_busy { "Fetching..." } else { "Download" }).fill(pal.pill_bg).rounding(8.0)).clicked() {
                         let u = self.direct_url.trim().to_string();
-                        self.start_online_download(u, "custom_url".to_string(), true);
+                        if youtube::is_youtube_url(&u) {
+                            let (tx, rx) = mpsc::channel();
+                            self.yt_rx = Some(rx);
+                            self.yt_busy = true;
+                            self.status_note = "Fetching YouTube metadata...".to_string();
+                            std::thread::spawn(move || {
+                                let res = youtube::fetch_youtube_info(&u);
+                                let _ = tx.send(YoutubeEvent::Meta(res));
+                            });
+                        } else {
+                            self.start_online_download(u, "custom_url".to_string(), true);
+                        }
                     }
                 });
             });

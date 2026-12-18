@@ -45,7 +45,7 @@ pub fn probe_video_stats(input_path: &str) -> Option<VideoStats> {
 }
 
 pub fn needs_compression(s: &VideoStats) -> bool {
-    (s.height > 1080 && s.size_mb > 12.0) || (s.size_mb > 25.0 && s.bitrate_mbps > 8.0)
+    s.height > 1080 || s.bitrate_mbps > 6.0 || s.size_mb > 20.0
 }
 
 pub fn get_cached_path(input_path: &str) -> PathBuf {
@@ -206,6 +206,35 @@ pub fn probe_video_height(input_path: &str) -> Option<u32> {
         .ok()
 }
 
+fn probe_video_fps(input_path: &str) -> Option<f64> {
+    let ffprobe_bin = find_tool("ffprobe");
+    let output = Command::new(&ffprobe_bin)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=r_frame_rate",
+            "-of",
+            "csv=p=0",
+            input_path,
+        ])
+        .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
+        .output()
+        .ok()?;
+    let txt = String::from_utf8_lossy(&output.stdout);
+    let txt = txt.trim();
+    if let Some((num, den)) = txt.split_once('/') {
+        let n: f64 = num.parse().ok()?;
+        let d: f64 = den.parse().ok()?;
+        if d > 0.0 {
+            return Some(n / d);
+        }
+    }
+    txt.parse::<f64>().ok()
+}
+
 fn probe_duration_us(input_path: &str) -> Option<u64> {
     let ffprobe_bin = find_tool("ffprobe");
     let output = Command::new(&ffprobe_bin)
@@ -245,6 +274,12 @@ pub fn compress_video_with_progress(
         }
 
         let total_us = probe_duration_us(&input_path).unwrap_or(0);
+        let fps = probe_video_fps(&input_path).unwrap_or(30.0);
+        let vf = if fps > 31.0 {
+            "scale=-2:'min(ih,1080)',fps=30"
+        } else {
+            "scale=-2:'min(ih,1080)'"
+        };
         let ffmpeg_bin = find_tool("ffmpeg");
         let tmp_file = cache_file.with_extension("tmp.mp4");
         let tmp_str = tmp_file.to_string_lossy().into_owned();
@@ -257,13 +292,21 @@ pub fn compress_video_with_progress(
                 "-i",
                 &input_path,
                 "-vf",
-                "scale=-2:1080",
+                vf,
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "medium",
                 "-crf",
-                "21",
+                "22",
+                "-maxrate",
+                "4M",
+                "-bufsize",
+                "8M",
+                "-bf",
+                "0",
+                "-g",
+                "30",
                 "-pix_fmt",
                 "yuv420p",
                 "-an",
