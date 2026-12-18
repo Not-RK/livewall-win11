@@ -118,7 +118,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
                 let mut player = NativeMediaPlayer::new(hwnd);
                 let spd = st.config.playback_speed;
                 if let Some(ref orig_path) = path_opt {
-                    if youtube::is_youtube_url(orig_path) {
+                    if youtube::is_ytdlp_url(orig_path) {
                         let yt_url = orig_path.clone();
                         let with_audio = st.config.yt_stream_audio;
                         let hwnd_raw = tray_hwnd.0 as isize;
@@ -160,7 +160,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
         let spd = st.config.playback_speed;
         let path_opt = st.config.wallpaper_path.clone();
         if let Some(ref orig_path) = path_opt {
-            if youtube::is_youtube_url(orig_path) {
+            if youtube::is_ytdlp_url(orig_path) {
                 let yt_url = orig_path.clone();
                 let with_audio = st.config.yt_stream_audio;
                 let hwnd_raw = tray_hwnd.0 as isize;
@@ -413,7 +413,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     let muted = !st.config.yt_stream_audio;
                     let vol = st.config.yt_stream_volume;
                     for slot in &mut st.slots {
-                        if slot.source_path.as_deref().map(youtube::is_youtube_url).unwrap_or(false) {
+                        if slot.source_path.as_deref().map(youtube::is_ytdlp_url).unwrap_or(false) {
                             slot.player.set_audio(muted, vol);
                         }
                     }

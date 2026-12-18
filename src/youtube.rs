@@ -21,9 +21,16 @@ pub struct YoutubeMeta {
     pub has_heatmap: bool,
 }
 
-pub fn is_youtube_url(url: &str) -> bool {
+pub fn is_ytdlp_url(url: &str) -> bool {
     let low = url.trim().to_lowercase();
-    low.contains("youtube.com/") || low.contains("youtu.be/")
+    if !(low.starts_with("http://") || low.starts_with("https://")) {
+        return false;
+    }
+    let path_only = low.split('?').next().unwrap_or(&low);
+    !matches!(
+        path_only.rsplit('.').next(),
+        Some("mp4" | "mkv" | "webm" | "mov" | "gif" | "m4v" | "avi" | "wmv")
+    )
 }
 
 fn tools_dir() -> PathBuf {

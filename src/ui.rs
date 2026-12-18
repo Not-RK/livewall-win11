@@ -692,7 +692,7 @@ impl eframe::App for LiveWallApp {
                     for (t, lbl) in [
                         (NavTab::Library, "Installed"),
                         (NavTab::Discover, "Discover"),
-                        (NavTab::Youtube, "YouTube Stream"),
+                        (NavTab::Youtube, "Web Stream"),
                         (NavTab::Shaders, "Shaders"),
                         (NavTab::Settings, "Settings"),
                     ] {
@@ -807,8 +807,8 @@ impl eframe::App for LiveWallApp {
                         ui.painter().rect_filled(r, 10.0, pal.pill_bg);
                     }
                     ui.add_space(8.0);
-                    let title = if youtube::is_youtube_url(p) {
-                        "YouTube Live Stream".to_string()
+                    let title = if youtube::is_ytdlp_url(p) {
+                        "Web Live Stream".to_string()
                     } else {
                         Path::new(p)
                             .file_name()
@@ -826,7 +826,7 @@ impl eframe::App for LiveWallApp {
                     ui.label(
                         RichText::new(if is_active {
                             "ACTIVE · DXGI · Smooth Loop"
-                        } else if youtube::is_youtube_url(p) {
+                        } else if youtube::is_ytdlp_url(p) {
                             "STREAM · 0 MB Disk"
                         } else {
                             "Ready to Apply"
@@ -1541,10 +1541,10 @@ impl LiveWallApp {
                         self.start_online_search();
                     }
                     ui.add_space(12.0);
-                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(240.0).hint_text("Paste .mp4 or YouTube URL"));
+                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(240.0).hint_text("Paste .mp4 or Web Video URL"));
                     if ui.add_enabled(!self.online_busy && !self.yt_busy && !self.direct_url.trim().is_empty(), egui::Button::new(if self.yt_busy { "Fetching..." } else { "Download" }).fill(pal.pill_bg).rounding(8.0)).clicked() {
                         let u = self.direct_url.trim().to_string();
-                        if youtube::is_youtube_url(&u) {
+                        if youtube::is_ytdlp_url(&u) {
                             let (tx, rx) = mpsc::channel();
                             self.yt_rx = Some(rx);
                             self.yt_busy = true;
@@ -1702,8 +1702,8 @@ impl LiveWallApp {
             .rounding(12.0)
             .inner_margin(18.0)
             .show(ui, |ui| {
-                ui.label(RichText::new("YouTube Live Stream (0 MB Disk)").size(16.0).strong().color(pal.text));
-                ui.label(RichText::new("Stream long 1hr+ ambient, lofi, or scenic YouTube videos directly onto your desktop without downloading.").size(12.0).color(pal.subtext));
+                ui.label(RichText::new("Web Live Stream · 1000+ Sites (0 MB Disk)").size(16.0).strong().color(pal.text));
+                ui.label(RichText::new("Stream from YouTube, Vimeo, Twitch, TikTok, X, Reddit & more directly onto your desktop without downloading.").size(12.0).color(pal.subtext));
                 ui.add_space(10.0);
                 let mut audio_changed = false;
                 ui.horizontal(|ui| {
@@ -1752,11 +1752,11 @@ impl LiveWallApp {
             .rounding(12.0)
             .inner_margin(18.0)
             .show(ui, |ui| {
-                ui.label(RichText::new("YouTube Auto-Trim & Offline Loop").size(16.0).strong().color(pal.text));
-                ui.label(RichText::new("Fetch metadata, pick a 15s–30s loopable segment (uses Most Replayed heatmap), and save an optimized offline .mp4.").size(12.0).color(pal.subtext));
+                ui.label(RichText::new("Web Video Auto-Trim & Offline Loop").size(16.0).strong().color(pal.text));
+                ui.label(RichText::new("Fetch metadata from any supported site, pick a 15s–30s loopable segment, and save an optimized offline .mp4.").size(12.0).color(pal.subtext));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(360.0).hint_text("Paste YouTube URL to trim & download..."));
+                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(360.0).hint_text("Paste YouTube / Vimeo / Twitch / TikTok URL..."));
                     if ui
                         .add_enabled(
                             !self.yt_busy && !self.direct_url.trim().is_empty(),
