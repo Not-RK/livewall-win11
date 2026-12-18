@@ -1,4 +1,4 @@
-use crate::config::{downloads_dir, set_startup, AppConfig};
+use crate::config::{app_data_dir, downloads_dir, set_startup, AppConfig};
 use crate::desktop::{enumerate_monitors, MonitorRect};
 use crate::ffmpeg::{self, CompressEvent, VideoStats};
 use crate::online::{
@@ -24,6 +24,7 @@ pub const WM_UI_RELOAD_CONFIG: u32 = 0x8000 + 21;
 pub const WM_UI_APPLY_WALLPAPER: u32 = 0x8000 + 22;
 pub const WM_UI_SET_SPEED: u32 = 0x8000 + 23;
 pub const WM_UI_SET_AUDIO: u32 = 0x8000 + 24;
+pub const WM_UI_SEEK: u32 = 0x8000 + 25;
 
 const SHADERS: [(&str, &str, Color32); 6] = [
     ("Nebula Drift", "Deep-space glowing orbs · Audio + Mouse", Color32::from_rgb(59, 130, 246)),
@@ -563,6 +564,8 @@ impl eframe::App for LiveWallApp {
         // Poll online search events
         if self.online_busy || self.update_busy || self.yt_busy || self.download_state.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        } else if self.tab == NavTab::Youtube {
+            ctx.request_repaint_after(std::time::Duration::from_millis(450));
         }
         if let Some(ref rx) = self.yt_rx {
             if let Ok(ev) = rx.try_recv() {
@@ -2000,6 +2003,102 @@ impl LiveWallApp {
                     ui.label(RichText::new(err).size(12.0).color(Color32::from_rgb(248, 113, 113)));
                 }
             });
+
+        if let Some(ref active_src) = self.config.wallpaper_path.clone() {
+            ui.add_space(12.0);
+            let (cur, dur, paused) = read_playback_state();
+            egui::Frame::none()
+                .fill(pal.card_bg)
+                .stroke(Stroke::new(1.0, pal.accent))
+                .rounding(12.0)
+                .inner_margin(18.0)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Mini Media Player").size(15.5).strong().color(pal.text));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{} / {}", fmt_time(cur), fmt_time(dur)))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(56, 189, 248)),
+                            );
+                        });
+                    });
+                    let short_src: String = if active_src.chars().count() > 68 {
+                        format!("{}...", active_src.chars().take(65).collect::<String>())
+                    } else {
+                        active_src.clone()
+                    };
+                    ui.label(RichText::new(short_src).size(11.5).color(pal.subtext));
+                    ui.add_space(8.0);
+
+                    if dur > 0.5 {
+                        let mut seek_pos = cur.clamp(0.0, dur);
+                        let resp = ui.add(
+                            egui::Slider::new(&mut seek_pos, 0.0..=dur)
+                                .show_value(false),
+                        );
+                        if resp.drag_stopped() || (resp.clicked() && !resp.dragged()) {
+                            notify_daemon(WM_UI_SEEK, (seek_pos * 10.0).round() as usize);
+                        }
+                        ui.add_space(6.0);
+                    }
+
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add(egui::Button::new("-10s").fill(pal.pill_bg).min_size(Vec2::new(56.0, 28.0)).rounding(8.0))
+                            .clicked()
+                        {
+                            let target = (cur - 10.0).max(0.0);
+                            notify_daemon(WM_UI_SEEK, (target * 10.0).round() as usize);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(if paused { "Resume" } else { "Pause" })
+                                        .color(Color32::WHITE)
+                                        .strong(),
+                                )
+                                .fill(pal.accent)
+                                .min_size(Vec2::new(92.0, 28.0))
+                                .rounding(8.0),
+                            )
+                            .clicked()
+                        {
+                            notify_daemon(WM_UI_PLAY_PAUSE, 0);
+                        }
+                        if ui
+                            .add(egui::Button::new("+10s").fill(pal.pill_bg).min_size(Vec2::new(56.0, 28.0)).rounding(8.0))
+                            .clicked()
+                        {
+                            let target = if dur > 0.5 { (cur + 10.0).min(dur - 0.5) } else { cur + 10.0 };
+                            notify_daemon(WM_UI_SEEK, (target.max(0.0) * 10.0).round() as usize);
+                        }
+                        ui.add_space(12.0);
+                        ui.label(RichText::new(format!("Speed: {:.2}x", self.config.playback_speed)).size(12.0).color(pal.subtext));
+                        for s in [0.5_f32, 1.0, 1.5, 2.0] {
+                            let act = (self.config.playback_speed - s).abs() < 0.05;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!("{s}x"))
+                                            .size(11.0)
+                                            .color(if act { Color32::WHITE } else { pal.text }),
+                                    )
+                                    .fill(if act { Color32::from_rgb(56, 189, 248) } else { pal.pill_bg })
+                                    .rounding(6.0),
+                                )
+                                .clicked()
+                            {
+                                self.config.playback_speed = s;
+                                self.config.save();
+                                notify_daemon(WM_UI_SET_SPEED, 0);
+                            }
+                        }
+                    });
+                });
+        }
     }
 
     fn draw_shaders_view(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -2163,4 +2262,29 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, pal: &Palette) -> egui::Respo
         ui.painter().circle_filled(egui::pos2(circle_x, rect.center().y), radius - 2.5, Color32::WHITE);
     }
     response
+}
+
+fn read_playback_state() -> (f64, f64, bool) {
+    let p = app_data_dir().join("playback_state.json");
+    if let Ok(txt) = std::fs::read_to_string(p) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+            let cur = v.get("cur").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let dur = v.get("dur").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let paused = v.get("paused").and_then(|x| x.as_bool()).unwrap_or(false);
+            return (cur, dur, paused);
+        }
+    }
+    (0.0, 0.0, false)
+}
+
+fn fmt_time(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
 }

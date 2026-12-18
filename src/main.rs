@@ -17,7 +17,7 @@ use media::NativeMediaPlayer;
 use std::cell::RefCell;
 use std::process::{Child, Command};
 use ui::{
-    WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SET_AUDIO,
+    WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SEEK, WM_UI_SET_AUDIO,
     WM_UI_SET_SPEED,
 };
 use windows::core::{w, PCWSTR};
@@ -433,6 +433,17 @@ unsafe extern "system" fn tray_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_UI_SEEK => {
+            let secs = (wparam.0 as f64) / 10.0;
+            STATE.with(|s| {
+                if let Some(ref st) = *s.borrow() {
+                    for slot in &st.slots {
+                        slot.player.seek_to(secs);
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_UI_SET_AUDIO => {
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
@@ -517,6 +528,12 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_TIMER if wparam.0 == TIMER_AUTOPAUSE => {
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
+                    if let Some(slot) = st.slots.first() {
+                        let (cur, dur, paused) = slot.player.get_position();
+                        let state_path = config::app_data_dir().join("playback_state.json");
+                        let json = format!("{{\"cur\":{cur:.2},\"dur\":{dur:.2},\"paused\":{paused}}}");
+                        let _ = std::fs::write(state_path, json);
+                    }
                     let first_hwnd = st.slots.first().map(|s| s.hwnd).unwrap_or_default();
                     let should_pause = autopause::should_auto_pause(
                         st.config.auto_pause_fullscreen,

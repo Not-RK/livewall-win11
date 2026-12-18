@@ -216,6 +216,35 @@ impl NativeMediaPlayer {
             }
         }
     }
+
+    pub fn seek_to(&self, seconds: f64) {
+        if let Some(ref engine) = self.engine {
+            unsafe {
+                let dur = engine.GetDuration();
+                let target = if dur.is_finite() && dur > 0.0 {
+                    seconds.clamp(0.0, (dur - 0.25).max(0.0))
+                } else {
+                    seconds.max(0.0)
+                };
+                let _ = engine.SetCurrentTime(target);
+            }
+        }
+    }
+
+    pub fn get_position(&self) -> (f64, f64, bool) {
+        if let Some(ref engine) = self.engine {
+            unsafe {
+                let cur = engine.GetCurrentTime();
+                let dur = engine.GetDuration();
+                return (
+                    if cur.is_finite() { cur.max(0.0) } else { 0.0 },
+                    if dur.is_finite() { dur.max(0.0) } else { 0.0 },
+                    self.is_paused,
+                );
+            }
+        }
+        (0.0, 0.0, self.is_paused)
+    }
 }
 
 impl Drop for NativeMediaPlayer {
