@@ -213,6 +213,9 @@ struct LiveWallApp {
     yt_modal: Option<YoutubeImportState>,
     yt_stream_url: String,
     yt_error: Option<String>,
+    grade_brightness: f32,
+    grade_contrast: f32,
+    grade_saturation: f32,
     selected_item: Option<String>,
     status_note: String,
 }
@@ -276,6 +279,9 @@ impl LiveWallApp {
             yt_modal: None,
             yt_stream_url: String::new(),
             yt_error: None,
+            grade_brightness: 0.0,
+            grade_contrast: 1.0,
+            grade_saturation: 1.0,
             selected_item,
             status_note: "DXGI · Media Foundation".to_string(),
         }
@@ -690,8 +696,10 @@ impl eframe::App for LiveWallApp {
         }
         if let Some(res) = finished_path {
             let orig = self.compress_state.take().map(|c| c.orig_path);
-            if let Ok(_) = res {
-                if let Some(p) = orig {
+            if let Ok(out_path) = res {
+                if out_path.ends_with("_grade.mp4") {
+                    self.commit_apply_wallpaper(out_path);
+                } else if let Some(p) = orig {
                     self.commit_apply_wallpaper(p);
                 }
             } else if let Err(e) = res {
@@ -806,17 +814,18 @@ impl eframe::App for LiveWallApp {
                 });
             });
 
-        // 2. Right Properties Panel (Wallpaper Engine Classic)
-        egui::SidePanel::right("we_properties")
-            .resizable(false)
-            .exact_width(288.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.rail_bg)
-                    .stroke(Stroke::new(1.0, pal.border))
-                    .inner_margin(egui::Margin::same(14.0)),
-            )
-            .show(ctx, |ui| {
+        // 2. Right Properties Panel (Only in Installed / Library section)
+        if self.tab == NavTab::Library {
+            egui::SidePanel::right("we_properties")
+                .resizable(false)
+                .exact_width(288.0)
+                .frame(
+                    egui::Frame::none()
+                        .fill(pal.rail_bg)
+                        .stroke(Stroke::new(1.0, pal.border))
+                        .inner_margin(egui::Margin::same(14.0)),
+                )
+                .show(ctx, |ui| {
                 ui.label(RichText::new("Properties").size(14.5).strong().color(pal.text));
                 ui.add_space(8.0);
 
@@ -917,6 +926,83 @@ impl eframe::App for LiveWallApp {
                     notify_daemon(WM_UI_RELOAD_CONFIG, 0);
                 }
 
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(RichText::new("Color Grading (FFmpeg)").size(12.5).strong().color(pal.text));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Brightness").size(11.5).color(pal.subtext));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{:+.2}", self.grade_brightness)).size(11.0).color(pal.text));
+                    });
+                });
+                ui.add(egui::Slider::new(&mut self.grade_brightness, -0.4..=0.4).step_by(0.02).show_value(false));
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Contrast").size(11.5).color(pal.subtext));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{:.2}x", self.grade_contrast)).size(11.0).color(pal.text));
+                    });
+                });
+                ui.add(egui::Slider::new(&mut self.grade_contrast, 0.5..=1.8).step_by(0.05).show_value(false));
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Saturation").size(11.5).color(pal.subtext));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{:.2}x", self.grade_saturation)).size(11.0).color(pal.text));
+                    });
+                });
+                ui.add(egui::Slider::new(&mut self.grade_saturation, 0.0..=2.0).step_by(0.05).show_value(false));
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let can_grade = preview_path.as_deref().map(|p| !youtube::is_ytdlp_url(p)).unwrap_or(false)
+                        && self.compress_state.is_none();
+                    if ui
+                        .add_enabled(
+                            can_grade,
+                            egui::Button::new(RichText::new("Apply Grade").size(11.5).color(Color32::WHITE).strong())
+                                .fill(Color32::from_rgb(56, 189, 248))
+                                .min_size(Vec2::new(150.0, 28.0))
+                                .rounding(8.0),
+                        )
+                        .clicked()
+                    {
+                        if let Some(p) = preview_path.clone() {
+                            let (tx, rx) = mpsc::channel();
+                            let cancel = Arc::new(AtomicBool::new(false));
+                            ffmpeg::apply_color_grade_with_progress(
+                                p.clone(),
+                                self.grade_brightness,
+                                self.grade_contrast,
+                                self.grade_saturation,
+                                tx,
+                                cancel.clone(),
+                            );
+                            self.compress_state = Some(CompressProgressState {
+                                orig_path: p,
+                                progress: 0.0,
+                                rx,
+                                cancel,
+                            });
+                        }
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Reset").size(11.5))
+                                .fill(pal.pill_bg)
+                                .min_size(Vec2::new(72.0, 28.0))
+                                .rounding(8.0),
+                        )
+                        .clicked()
+                    {
+                        self.grade_brightness = 0.0;
+                        self.grade_contrast = 1.0;
+                        self.grade_saturation = 1.0;
+                    }
+                });
+
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                     ui.label(RichText::new(&self.status_note).size(11.0).color(pal.subtext));
                     ui.add_space(6.0);
@@ -947,6 +1033,7 @@ impl eframe::App for LiveWallApp {
                     }
                 });
             });
+        }
 
         // 3. Main Content Area (70% Grid / Views)
         egui::CentralPanel::default()
@@ -1764,6 +1851,7 @@ impl LiveWallApp {
             .rounding(12.0)
             .inner_margin(18.0)
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.label(RichText::new("Web Live Stream · 1000+ Sites (0 MB Disk)").size(16.0).strong().color(pal.text));
                 ui.label(RichText::new("Stream from YouTube, Vimeo, Twitch, TikTok, X, Reddit & more directly onto your desktop without downloading.").size(12.0).color(pal.subtext));
                 ui.add_space(10.0);
@@ -1870,6 +1958,7 @@ impl LiveWallApp {
             .rounding(12.0)
             .inner_margin(18.0)
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.label(RichText::new("Web Video Auto-Trim & Offline Loop").size(16.0).strong().color(pal.text));
                 ui.label(RichText::new("Fetch metadata from any supported site, pick a 15s–30s loopable segment, and save an optimized offline .mp4.").size(12.0).color(pal.subtext));
                 ui.add_space(10.0);

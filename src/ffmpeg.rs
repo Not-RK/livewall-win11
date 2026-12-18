@@ -259,29 +259,77 @@ fn probe_duration_us(input_path: &str) -> Option<u64> {
     }
 }
 
+pub fn get_graded_path(input_path: &str, brightness: f32, contrast: f32, saturation: f32) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    input_path.hash(&mut hasher);
+    format!("{brightness:.2}_{contrast:.2}_{saturation:.2}").hash(&mut hasher);
+    if let Ok(meta) = fs::metadata(input_path) {
+        meta.len().hash(&mut hasher);
+    }
+    cache_dir().join(format!("{:x}_grade.mp4", hasher.finish()))
+}
+
+pub fn apply_color_grade_with_progress(
+    input_path: String,
+    brightness: f32,
+    contrast: f32,
+    saturation: f32,
+    tx: mpsc::Sender<CompressEvent>,
+    cancel: Arc<AtomicBool>,
+) {
+    let out_file = get_graded_path(&input_path, brightness, contrast, saturation);
+    let fps = probe_video_fps(&input_path).unwrap_or(30.0);
+    let vf = if fps > 31.0 {
+        format!(
+            "scale=-2:'min(ih,1080)',fps=30,eq=brightness={:.2}:contrast={:.2}:saturation={:.2}",
+            brightness.clamp(-0.5, 0.5),
+            contrast.clamp(0.5, 2.0),
+            saturation.clamp(0.0, 2.0)
+        )
+    } else {
+        format!(
+            "scale=-2:'min(ih,1080)',eq=brightness={:.2}:contrast={:.2}:saturation={:.2}",
+            brightness.clamp(-0.5, 0.5),
+            contrast.clamp(0.5, 2.0),
+            saturation.clamp(0.0, 2.0)
+        )
+    };
+    run_ffmpeg_with_progress(input_path, out_file, vf, tx, cancel);
+}
+
 pub fn compress_video_with_progress(
     input_path: String,
     tx: mpsc::Sender<CompressEvent>,
     cancel: Arc<AtomicBool>,
 ) {
+    let cache_file = get_cached_path(&input_path);
+    let fps = probe_video_fps(&input_path).unwrap_or(30.0);
+    let vf = if fps > 31.0 {
+        "scale=-2:'min(ih,1080)',fps=30".to_string()
+    } else {
+        "scale=-2:'min(ih,1080)'".to_string()
+    };
+    run_ffmpeg_with_progress(input_path, cache_file, vf, tx, cancel);
+}
+
+fn run_ffmpeg_with_progress(
+    input_path: String,
+    out_file: PathBuf,
+    vf: String,
+    tx: mpsc::Sender<CompressEvent>,
+    cancel: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
-        let cache_file = get_cached_path(&input_path);
-        if cache_file.exists() {
+        if out_file.exists() {
             let _ = tx.send(CompressEvent::Done(Ok(
-                cache_file.to_string_lossy().into_owned(),
+                out_file.to_string_lossy().into_owned(),
             )));
             return;
         }
 
         let total_us = probe_duration_us(&input_path).unwrap_or(0);
-        let fps = probe_video_fps(&input_path).unwrap_or(30.0);
-        let vf = if fps > 31.0 {
-            "scale=-2:'min(ih,1080)',fps=30"
-        } else {
-            "scale=-2:'min(ih,1080)'"
-        };
         let ffmpeg_bin = find_tool("ffmpeg");
-        let tmp_file = cache_file.with_extension("tmp.mp4");
+        let tmp_file = out_file.with_extension("tmp.mp4");
         let tmp_str = tmp_file.to_string_lossy().into_owned();
 
         let mut child = match Command::new(&ffmpeg_bin)
@@ -292,7 +340,7 @@ pub fn compress_video_with_progress(
                 "-i",
                 &input_path,
                 "-vf",
-                vf,
+                &vf,
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -358,10 +406,10 @@ pub fn compress_video_with_progress(
         }
 
         if matches!(status, Ok(s) if s.success()) && tmp_file.exists() {
-            if fs::rename(&tmp_file, &cache_file).is_ok() {
+            if fs::rename(&tmp_file, &out_file).is_ok() {
                 let _ = tx.send(CompressEvent::Progress(1.0));
                 let _ = tx.send(CompressEvent::Done(Ok(
-                    cache_file.to_string_lossy().into_owned(),
+                    out_file.to_string_lossy().into_owned(),
                 )));
                 return;
             }

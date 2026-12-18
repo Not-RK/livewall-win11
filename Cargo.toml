@@ -1,6 +1,6 @@
 [package]
 name = "livewall"
-version = "0.5.6"
+version = "0.5.7"
 edition = "2021"
 description = "Lightweight Windows 11 Native-like Live Video Wallpaper"
 
