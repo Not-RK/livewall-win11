@@ -60,16 +60,13 @@ pub fn find_ytdlp() -> Option<String> {
     None
 }
 
-pub fn ensure_ytdlp() -> Result<String, String> {
-    if let Some(p) = find_ytdlp() {
-        return Ok(p);
-    }
+pub fn update_ytdlp() -> Result<String, String> {
     let dest = tools_dir().join("yt-dlp.exe");
     let tmp = tools_dir().join("yt-dlp.tmp.exe");
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(60))
-        .user_agent("FerroPane/0.4")
+        .user_agent("FerroPane/0.5")
         .build();
 
     let resp = agent
@@ -82,20 +79,43 @@ pub fn ensure_ytdlp() -> Result<String, String> {
     io::copy(&mut reader, &mut file).map_err(|e| format!("yt-dlp write error: {e}"))?;
     let _ = file.flush();
     drop(file);
+    let _ = fs::remove_file(&dest);
     fs::rename(&tmp, &dest).map_err(|e| format!("yt-dlp rename error: {e}"))?;
-    Ok(dest.to_string_lossy().into_owned())
+
+    let ver = Command::new(&dest)
+        .arg("--version")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "latest".to_string());
+    Ok(ver)
 }
 
-pub fn fetch_youtube_info(url: &str) -> Result<YoutubeMeta, String> {
+pub fn ensure_ytdlp() -> Result<String, String> {
+    if let Some(p) = find_ytdlp() {
+        return Ok(p);
+    }
+    let _ = update_ytdlp()?;
+    Ok(tools_dir().join("yt-dlp.exe").to_string_lossy().into_owned())
+}
+
+pub fn fetch_youtube_info(url: &str, cookies_browser: &str) -> Result<YoutubeMeta, String> {
     let ytdlp = ensure_ytdlp()?;
+    let mut args = vec![
+        "--dump-single-json".to_string(),
+        "--no-playlist".to_string(),
+        "--no-warnings".to_string(),
+        "--skip-download".to_string(),
+    ];
+    if !cookies_browser.trim().is_empty() {
+        args.push("--cookies-from-browser".to_string());
+        args.push(cookies_browser.trim().to_string());
+    }
+    args.push(url.trim().to_string());
     let output = Command::new(&ytdlp)
-        .args([
-            "--dump-single-json",
-            "--no-playlist",
-            "--no-warnings",
-            "--skip-download",
-            url.trim(),
-        ])
+        .args(&args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("yt-dlp launch failed: {e}"))?;
@@ -159,6 +179,7 @@ pub fn download_youtube_segment(
     title: &str,
     trim_range: Option<(f64, f64)>,
     compress: bool,
+    cookies_browser: &str,
 ) -> Result<String, String> {
     let ytdlp = ensure_ytdlp()?;
     let safe: String = title
@@ -180,12 +201,16 @@ pub fn download_youtube_segment(
         "--no-playlist".into(),
         "--no-warnings".into(),
         "-f".into(),
-        "bv*[height<=1080][ext=mp4]/bv*[height<=1080]/b[height<=1080]".into(),
+        "bv*[height<=1080][ext=mp4]/b[height<=1080][ext=mp4]/bv*[height<=1080]/b[height<=1080]/b".into(),
         "--merge-output-format".into(),
         "mp4".into(),
         "-o".into(),
         raw_str.clone(),
     ];
+    if !cookies_browser.trim().is_empty() {
+        args.push("--cookies-from-browser".into());
+        args.push(cookies_browser.trim().to_string());
+    }
 
     let ffmpeg_bin = find_tool("ffmpeg");
     if let Some(parent) = Path::new(&ffmpeg_bin).parent() {
@@ -266,22 +291,31 @@ pub fn download_youtube_segment(
     Ok(final_path.to_string_lossy().into_owned())
 }
 
-pub fn resolve_stream_url(url: &str, with_audio: bool) -> Result<String, String> {
+pub fn resolve_stream_url(
+    url: &str,
+    with_audio: bool,
+    cookies_browser: &str,
+) -> Result<String, String> {
     let ytdlp = ensure_ytdlp()?;
     let fmt = if with_audio {
-        "b[height<=1080][ext=mp4][acodec!=none][vcodec!=none]/b[ext=mp4][acodec!=none]/b"
+        "b[height<=1080][ext=mp4][acodec!=none][vcodec!=none]/b[ext=mp4][acodec!=none]/b[acodec!=none]/b"
     } else {
-        "bv*[height<=1080][ext=mp4]/b[height<=1080][ext=mp4]/b[height<=1080]"
+        "bv*[height<=1080][ext=mp4]/b[height<=1080][ext=mp4]/bv*[height<=1080]/b[height<=1080]/b"
     };
+    let mut args = vec![
+        "-f".to_string(),
+        fmt.to_string(),
+        "-g".to_string(),
+        "--no-playlist".to_string(),
+        "--no-warnings".to_string(),
+    ];
+    if !cookies_browser.trim().is_empty() {
+        args.push("--cookies-from-browser".to_string());
+        args.push(cookies_browser.trim().to_string());
+    }
+    args.push(url.trim().to_string());
     let out = Command::new(&ytdlp)
-        .args([
-            "-f",
-            fmt,
-            "-g",
-            "--no-playlist",
-            "--no-warnings",
-            url.trim(),
-        ])
+        .args(&args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("yt-dlp stream failed: {e}"))?;

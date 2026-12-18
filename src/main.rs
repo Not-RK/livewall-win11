@@ -122,9 +122,10 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
                     if youtube::is_ytdlp_url(orig_path) {
                         let yt_url = orig_path.clone();
                         let with_audio = st.config.yt_stream_audio;
+                        let cookies = st.config.ytdlp_cookies_browser.clone();
                         let hwnd_raw = tray_hwnd.0 as isize;
                         std::thread::spawn(move || {
-                            if let Ok(stream) = youtube::resolve_stream_url(&yt_url, with_audio) {
+                            if let Ok(stream) = youtube::resolve_stream_url(&yt_url, with_audio, &cookies) {
                                 let payload = Box::into_raw(Box::new((yt_url, stream)));
                                 unsafe {
                                     let _ = PostMessageW(
@@ -176,9 +177,10 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
             if youtube::is_ytdlp_url(orig_path) {
                 let yt_url = orig_path.clone();
                 let with_audio = st.config.yt_stream_audio;
+                let cookies = st.config.ytdlp_cookies_browser.clone();
                 let hwnd_raw = tray_hwnd.0 as isize;
                 std::thread::spawn(move || {
-                    if let Ok(stream) = youtube::resolve_stream_url(&yt_url, with_audio) {
+                    if let Ok(stream) = youtube::resolve_stream_url(&yt_url, with_audio, &cookies) {
                         let payload = Box::into_raw(Box::new((yt_url, stream)));
                         unsafe {
                             let _ = PostMessageW(

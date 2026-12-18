@@ -33,6 +33,8 @@ pub struct AppConfig {
     pub yt_stream_audio: bool,
     #[serde(default = "default_vol")]
     pub yt_stream_volume: f32,
+    #[serde(default)]
+    pub ytdlp_cookies_browser: String,
     pub auto_pause_fullscreen: bool,
     pub auto_pause_battery: bool,
     pub start_with_windows: bool,
@@ -54,6 +56,7 @@ impl Default for AppConfig {
             playback_speed: 1.0,
             yt_stream_audio: false,
             yt_stream_volume: 0.7,
+            ytdlp_cookies_browser: String::new(),
             auto_pause_fullscreen: true,
             auto_pause_battery: true,
             start_with_windows: false,

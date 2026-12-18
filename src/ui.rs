@@ -66,6 +66,8 @@ enum OnlineEvent {
 enum YoutubeEvent {
     Meta(Result<YoutubeMeta, String>),
     Downloaded(Result<String, String>, bool),
+    StreamChecked(String, Result<String, String>),
+    YtdlpUpdated(Result<String, String>),
 }
 
 struct YoutubeImportState {
@@ -210,6 +212,7 @@ struct LiveWallApp {
     yt_rx: Option<Receiver<YoutubeEvent>>,
     yt_modal: Option<YoutubeImportState>,
     yt_stream_url: String,
+    yt_error: Option<String>,
     selected_item: Option<String>,
     status_note: String,
 }
@@ -272,6 +275,7 @@ impl LiveWallApp {
             yt_rx: None,
             yt_modal: None,
             yt_stream_url: String::new(),
+            yt_error: None,
             selected_item,
             status_note: "DXGI · Media Foundation".to_string(),
         }
@@ -560,6 +564,7 @@ impl eframe::App for LiveWallApp {
                 self.yt_rx = None;
                 match ev {
                     YoutubeEvent::Meta(Ok(meta)) => {
+                        self.yt_error = None;
                         let long = meta.duration_secs > MAX_DIRECT_DURATION_SECS;
                         let len_secs = if long {
                             DEFAULT_LOOP_LEN_SECS
@@ -574,20 +579,45 @@ impl eframe::App for LiveWallApp {
                             len_secs,
                             compress: true,
                         });
-                        self.status_note = "YouTube ready".to_string();
+                        self.status_note = "Stream metadata ready".to_string();
                     }
-                    YoutubeEvent::Meta(Err(e)) => self.status_note = e,
+                    YoutubeEvent::Meta(Err(e)) => {
+                        self.yt_error = Some(e.clone());
+                        self.status_note = e;
+                    }
                     YoutubeEvent::Downloaded(Ok(path), apply_after) => {
+                        self.yt_error = None;
                         self.config.add_recent(&path);
                         self.config.save();
                         ffmpeg::ensure_thumbnail_async(path.clone());
                         if apply_after {
                             self.commit_apply_wallpaper(path);
                         } else {
-                            self.status_note = "Saved YouTube wallpaper to Library".to_string();
+                            self.status_note = "Saved wallpaper to Library".to_string();
                         }
                     }
-                    YoutubeEvent::Downloaded(Err(e), _) => self.status_note = e,
+                    YoutubeEvent::Downloaded(Err(e), _) => {
+                        self.yt_error = Some(e.clone());
+                        self.status_note = e;
+                    }
+                    YoutubeEvent::StreamChecked(orig_url, Ok(_stream_url)) => {
+                        self.yt_error = None;
+                        self.selected_item = Some(orig_url.clone());
+                        self.commit_apply_wallpaper(orig_url);
+                        self.status_note = "Streaming live wallpaper".to_string();
+                    }
+                    YoutubeEvent::StreamChecked(_, Err(e)) => {
+                        self.yt_error = Some(e.clone());
+                        self.status_note = "Stream failed — see Web Stream tab".to_string();
+                    }
+                    YoutubeEvent::YtdlpUpdated(Ok(ver)) => {
+                        self.yt_error = None;
+                        self.status_note = format!("yt-dlp updated to {ver}");
+                    }
+                    YoutubeEvent::YtdlpUpdated(Err(e)) => {
+                        self.yt_error = Some(e.clone());
+                        self.status_note = e;
+                    }
                 }
             }
         }
@@ -1216,16 +1246,18 @@ impl LiveWallApp {
                 let url = yt.meta.url.clone();
                 let title = yt.meta.title.clone();
                 let compress = yt.compress;
+                let cookies = self.config.ytdlp_cookies_browser.clone();
                 let (tx, rx) = mpsc::channel();
                 self.yt_rx = Some(rx);
                 self.yt_busy = true;
+                self.yt_error = None;
                 self.status_note = if compress {
-                    "Downloading & optimizing YouTube loop...".to_string()
+                    "Downloading & optimizing loop...".to_string()
                 } else {
-                    "Downloading YouTube video...".to_string()
+                    "Downloading video...".to_string()
                 };
                 std::thread::spawn(move || {
-                    let res = youtube::download_youtube_segment(&url, &title, trim, compress);
+                    let res = youtube::download_youtube_segment(&url, &title, trim, compress, &cookies);
                     let _ = tx.send(YoutubeEvent::Downloaded(res, apply_after));
                 });
             } else if !close {
@@ -1547,12 +1579,14 @@ impl LiveWallApp {
                     if ui.add_enabled(!self.online_busy && !self.yt_busy && !self.direct_url.trim().is_empty(), egui::Button::new(if self.yt_busy { "Fetching..." } else { "Download" }).fill(pal.pill_bg).min_size(Vec2::new(92.0, 26.0)).rounding(8.0)).clicked() {
                         let u = self.direct_url.trim().to_string();
                         if youtube::is_ytdlp_url(&u) {
+                            let cookies = self.config.ytdlp_cookies_browser.clone();
                             let (tx, rx) = mpsc::channel();
                             self.yt_rx = Some(rx);
                             self.yt_busy = true;
+                            self.yt_error = None;
                             self.status_note = "Fetching stream metadata...".to_string();
                             std::thread::spawn(move || {
-                                let res = youtube::fetch_youtube_info(&u);
+                                let res = youtube::fetch_youtube_info(&u, &cookies);
                                 let _ = tx.send(YoutubeEvent::Meta(res));
                             });
                         } else {
@@ -1752,13 +1786,60 @@ impl LiveWallApp {
                     notify_daemon(WM_UI_SET_AUDIO, 0);
                 }
                 ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Cookies:").size(12.0).color(pal.subtext));
+                    for (val, lbl) in [
+                        ("", "None"),
+                        ("brave", "Brave"),
+                        ("edge", "Edge"),
+                        ("chrome", "Chrome"),
+                        ("firefox", "Firefox"),
+                    ] {
+                        let act = self.config.ytdlp_cookies_browser.eq_ignore_ascii_case(val);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(lbl)
+                                        .size(11.5)
+                                        .color(if act { Color32::WHITE } else { pal.text }),
+                                )
+                                .fill(if act { pal.accent } else { pal.pill_bg })
+                                .rounding(8.0),
+                            )
+                            .clicked()
+                        {
+                            self.config.ytdlp_cookies_browser = val.to_string();
+                            self.config.save();
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add_enabled(
+                            !self.yt_busy,
+                            egui::Button::new(RichText::new("Update yt-dlp").size(11.5))
+                                .fill(pal.pill_bg)
+                                .rounding(8.0),
+                        )
+                        .clicked()
+                    {
+                        let (tx, rx) = mpsc::channel();
+                        self.yt_rx = Some(rx);
+                        self.yt_busy = true;
+                        self.yt_error = None;
+                        self.status_note = "Updating yt-dlp.exe...".to_string();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(YoutubeEvent::YtdlpUpdated(youtube::update_ytdlp()));
+                        });
+                    }
+                });
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let uw = (ui.available_width() - 135.0).clamp(180.0, 460.0);
                     ui.add(egui::TextEdit::singleline(&mut self.yt_stream_url).desired_width(uw).hint_text("https://youtube.com/watch?v=..."));
                     if ui
                         .add_enabled(
                             !self.yt_busy && !self.yt_stream_url.trim().is_empty(),
-                            egui::Button::new(RichText::new("Stream Live").color(Color32::WHITE).strong())
+                            egui::Button::new(RichText::new(if self.yt_busy { "Resolving..." } else { "Stream Live" }).color(Color32::WHITE).strong())
                                 .fill(pal.accent)
                                 .min_size(Vec2::new(120.0, 30.0))
                                 .rounding(8.0),
@@ -1766,9 +1847,17 @@ impl LiveWallApp {
                         .clicked()
                     {
                         let u = self.yt_stream_url.trim().to_string();
-                        self.selected_item = Some(u.clone());
-                        self.commit_apply_wallpaper(u);
+                        let with_audio = self.config.yt_stream_audio;
+                        let cookies = self.config.ytdlp_cookies_browser.clone();
+                        let (tx, rx) = mpsc::channel();
+                        self.yt_rx = Some(rx);
+                        self.yt_busy = true;
+                        self.yt_error = None;
                         self.status_note = "Resolving stream URL...".to_string();
+                        std::thread::spawn(move || {
+                            let res = youtube::resolve_stream_url(&u, with_audio, &cookies);
+                            let _ = tx.send(YoutubeEvent::StreamChecked(u, res));
+                        });
                     }
                 });
             });
@@ -1798,12 +1887,14 @@ impl LiveWallApp {
                         .clicked()
                     {
                         let u = self.direct_url.trim().to_string();
+                        let cookies = self.config.ytdlp_cookies_browser.clone();
                         let (tx, rx) = mpsc::channel();
                         self.yt_rx = Some(rx);
                         self.yt_busy = true;
+                        self.yt_error = None;
                         self.status_note = "Fetching stream metadata...".to_string();
                         std::thread::spawn(move || {
-                            let res = youtube::fetch_youtube_info(&u);
+                            let res = youtube::fetch_youtube_info(&u, &cookies);
                             let _ = tx.send(YoutubeEvent::Meta(res));
                         });
                     }
@@ -1814,6 +1905,10 @@ impl LiveWallApp {
                         ui.spinner();
                         ui.label(RichText::new(&self.status_note).size(12.0).color(Color32::from_rgb(56, 189, 248)));
                     });
+                }
+                if let Some(ref err) = self.yt_error {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(err).size(12.0).color(Color32::from_rgb(248, 113, 113)));
                 }
             });
     }
