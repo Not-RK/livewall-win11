@@ -118,7 +118,6 @@ impl NativeMediaPlayer {
                 &MF_MEDIA_ENGINE_PLAYBACK_HWND,
                 self.host_hwnd.0 as usize as u64,
             );
-            let _ = attrs.SetUINT32(&MF_MEDIA_ENGINE_REAL_TIME_MODE, 1);
             let _ = attrs.SetUINT32(
                 &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
                 DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
@@ -127,7 +126,9 @@ impl NativeMediaPlayer {
                 let _ = attrs.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, mgr);
             }
 
-            let Ok(new_engine) = factory.CreateInstance(0, &attrs) else {
+            let Ok(new_engine) =
+                factory.CreateInstance(MF_MEDIA_ENGINE_REAL_TIME_MODE.0 as u32, &attrs)
+            else {
                 return false;
             };
 
