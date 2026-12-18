@@ -2063,7 +2063,18 @@ impl LiveWallApp {
             .rounding(12.0)
             .inner_margin(18.0)
             .show(ui, |ui| {
-                ui.label(RichText::new("Appearance, Playback & Power").size(16.0).strong().color(pal.text));
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Appearance, Playback & Power").size(16.0).strong().color(pal.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("Installed: v{CURRENT_VERSION}"))
+                                .size(12.5)
+                                .strong()
+                                .color(Color32::from_rgb(56, 189, 248)),
+                        );
+                    });
+                });
                 ui.add_space(12.0);
 
                 let mut changed = false;
@@ -2089,7 +2100,7 @@ impl LiveWallApp {
                 }
 
                 ui.add_space(16.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.add(egui::Button::new("Clear 1080p Cache").fill(pal.pill_bg).rounding(10.0).min_size(Vec2::new(150.0, 32.0))).clicked() {
                         let n = ffmpeg::clear_cache();
                         self.status_note = format!("Cleared {n} cached file(s)");

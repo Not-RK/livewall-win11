@@ -5,6 +5,8 @@ use std::process::Command;
 use std::time::Duration;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const LATEST_RELEASE_WEB: &str =
+    "https://github.com/Not-RK/livewall-win11/releases/latest";
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Not-RK/livewall-win11/releases/latest";
 
@@ -37,10 +39,37 @@ fn parse_ver(s: &str) -> (u32, u32, u32) {
 }
 
 pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+    // Primary: GitHub web /releases/latest 302 redirect (no API rate limit / 403).
+    let no_redir = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(6))
+        .timeout_read(Duration::from_secs(10))
+        .user_agent("FerroPane-Updater/0.5")
+        .build();
+
+    if let Ok(resp) = no_redir.get(LATEST_RELEASE_WEB).call() {
+        if let Some(loc) = resp.header("Location") {
+            if let Some(tag) = loc.trim_end_matches('/').rsplit('/').next() {
+                if tag.starts_with('v') || tag.starts_with('V') {
+                    if parse_ver(tag) > parse_ver(CURRENT_VERSION) {
+                        return Ok(Some(UpdateInfo {
+                            version: tag.to_string(),
+                            setup_url: format!(
+                                "https://github.com/Not-RK/livewall-win11/releases/download/{tag}/LiveWall-Setup.exe"
+                            ),
+                        }));
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    // Fallback: GitHub REST API
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(6))
         .timeout_read(Duration::from_secs(10))
-        .user_agent("LiveWall-Updater/0.3")
+        .user_agent("FerroPane-Updater/0.5")
         .build();
 
     let resp = match agent.get(LATEST_RELEASE_API).call() {
