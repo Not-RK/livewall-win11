@@ -82,7 +82,7 @@ fn stop_all_playback(st: &mut AppState) {
     }
 }
 
-fn apply_active_mode(st: &mut AppState, _tray_hwnd: HWND) {
+fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
     stop_all_playback(st);
 
     if let Some(ref shader_name) = st.config.active_shader {
