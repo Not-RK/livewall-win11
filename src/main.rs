@@ -34,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_TRAYICON: u32 = 0x8000 + 1;
 const TIMER_AUTOPAUSE: usize = 1;
+const TIMER_LOOP: usize = 2;
 
 const IDM_OPEN_UI: usize = 1000;
 const IDM_SELECT: usize = 1001;
@@ -232,6 +233,7 @@ fn main() {
 
         add_tray_icon(tray_hwnd);
         SetTimer(tray_hwnd, TIMER_AUTOPAUSE, 750, None);
+        SetTimer(tray_hwnd, TIMER_LOOP, 35, None);
         open_ui_window();
 
         let mut msg = MSG::default();
@@ -348,6 +350,16 @@ unsafe extern "system" fn tray_wnd_proc(
                     }
                 });
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_LOOP => {
+            STATE.with(|s| {
+                if let Some(ref st) = *s.borrow() {
+                    for slot in &st.slots {
+                        slot.player.tick_loop();
+                    }
+                }
+            });
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_AUTOPAUSE => {
