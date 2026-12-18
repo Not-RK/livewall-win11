@@ -1,6 +1,6 @@
 [package]
 name = "livewall"
-version = "0.5.4"
+version = "0.5.5"
 edition = "2021"
 description = "Lightweight Windows 11 Native-like Live Video Wallpaper"
 
@@ -45,6 +45,6 @@ winres = "0.1"
 
 [profile.release]
 opt-level = 3
-lto = true
+lto = "thin"
 codegen-units = 1
 strip = true

@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8E4C9A12-3F7B-4C8A-9D1E-5B6A2E1F4C90}
 AppName=FerroPane
-AppVersion=0.5.4
+AppVersion=0.5.5
 AppPublisher=Not-RK
 DefaultDirName={localappdata}\LiveWall
 DefaultGroupName=FerroPane
@@ -30,7 +30,7 @@ Name: "{group}\Uninstall FerroPane"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\FerroPane"; Filename: "{app}\livewall.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\livewall.exe"; Description: "Launch FerroPane"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\livewall.exe"; Description: "Launch FerroPane"; Flags: nowait postinstall
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

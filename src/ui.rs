@@ -408,12 +408,12 @@ impl LiveWallApp {
         });
     }
 
-    fn start_online_load_more(&mut self) {
+    fn load_online_page(&mut self, page: u32) {
         if self.online_source == OnlineSource::MyRepo {
             return;
         }
-        self.online_page += 1;
-        let page = self.online_page;
+        let page = page.max(1);
+        self.online_page = page;
         let src = self.online_source;
         let q = self.search_query.clone();
         let (tx, rx) = mpsc::channel();
@@ -427,7 +427,7 @@ impl LiveWallApp {
                 OnlineSource::LivelyApp => fetch_livelyapp_page(&q, page),
                 OnlineSource::MyRepo => Ok(Vec::new()),
             };
-            let _ = tx.send(OnlineEvent::SearchDone(res, true));
+            let _ = tx.send(OnlineEvent::SearchDone(res, false));
         });
     }
 
@@ -1615,9 +1615,11 @@ impl LiveWallApp {
             .cloned()
             .collect();
         let mut dl_req: Option<(String, String, bool)> = None;
-        let mut load_more = false;
+        let mut target_page: Option<u32> = None;
         let cols_count = ((ui.available_width() / 225.0).floor() as usize).clamp(2, 3);
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(format!("discover_scroll_{}", self.online_page))
+            .show(ui, |ui| {
             for chunk in items_clone.chunks(cols_count) {
                 ui.columns(cols_count, |cols| {
                     for (i, item) in chunk.iter().enumerate() {
@@ -1665,33 +1667,56 @@ impl LiveWallApp {
                 ui.add_space(10.0);
             }
             if self.online_source != OnlineSource::MyRepo && !items_clone.is_empty() {
-                ui.vertical_centered(|ui| {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let cur = self.online_page.max(1);
                     if ui
                         .add_enabled(
-                            !self.online_busy,
-                            egui::Button::new(
-                                RichText::new(if self.online_busy {
-                                    "Loading more..."
-                                } else {
-                                    "Show More Wallpapers"
-                                })
-                                .color(Color32::WHITE)
-                                .strong(),
-                            )
-                            .fill(pal.accent)
-                            .min_size(Vec2::new(220.0, 34.0))
-                            .rounding(16.0),
+                            !self.online_busy && cur > 1,
+                            egui::Button::new("< Prev").fill(pal.pill_bg).min_size(Vec2::new(68.0, 30.0)).rounding(10.0),
                         )
                         .clicked()
                     {
-                        load_more = true;
+                        target_page = Some(cur - 1);
+                    }
+                    let start_p = cur.saturating_sub(2).max(1);
+                    for p in start_p..=(start_p + 4) {
+                        let active = p == cur;
+                        if ui
+                            .add_enabled(
+                                !self.online_busy,
+                                egui::Button::new(
+                                    RichText::new(format!("{p}"))
+                                        .strong()
+                                        .color(if active { Color32::WHITE } else { pal.text }),
+                                )
+                                .fill(if active { pal.accent } else { pal.pill_bg })
+                                .min_size(Vec2::new(32.0, 30.0))
+                                .rounding(10.0),
+                            )
+                            .clicked()
+                        {
+                            target_page = Some(p);
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.online_busy,
+                            egui::Button::new(RichText::new("Next >").color(Color32::WHITE).strong())
+                                .fill(pal.accent)
+                                .min_size(Vec2::new(72.0, 30.0))
+                                .rounding(10.0),
+                        )
+                        .clicked()
+                    {
+                        target_page = Some(cur + 1);
                     }
                 });
                 ui.add_space(12.0);
             }
         });
-        if load_more {
-            self.start_online_load_more();
+        if let Some(p) = target_page {
+            self.load_online_page(p);
         }
         if let Some((u, id, apply)) = dl_req {
             self.start_online_download(u, id, apply);

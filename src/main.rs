@@ -42,6 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_TRAYICON: u32 = 0x8000 + 1;
 const WM_STREAM_READY: u32 = 0x8000 + 3;
+const WM_GIF_READY: u32 = 0x8000 + 4;
 const TIMER_AUTOPAUSE: usize = 1;
 const TIMER_LOOP: usize = 2;
 
@@ -140,9 +141,21 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
                         if cached.exists() {
                             player.start(&cached.to_string_lossy(), spd, true, 0.0);
                         } else if orig_path.to_lowercase().ends_with(".gif") {
-                            if let Some(mp4) = ffmpeg::convert_gif_to_mp4(orig_path) {
-                                player.start(&mp4, spd, true, 0.0);
-                            }
+                            let gif_path = orig_path.clone();
+                            let hwnd_raw = tray_hwnd.0 as isize;
+                            std::thread::spawn(move || {
+                                if let Some(mp4) = ffmpeg::convert_gif_to_mp4(&gif_path) {
+                                    let payload = Box::into_raw(Box::new((gif_path, mp4)));
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            HWND(hwnd_raw as *mut _),
+                                            WM_GIF_READY,
+                                            WPARAM(0),
+                                            LPARAM(payload as isize),
+                                        );
+                                    }
+                                }
+                            });
                         } else {
                             player.start(orig_path, spd, true, 0.0);
                         }
@@ -182,9 +195,21 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
                 if cached.exists() {
                     player.start(&cached.to_string_lossy(), spd, true, 0.0);
                 } else if orig_path.to_lowercase().ends_with(".gif") {
-                    if let Some(mp4) = ffmpeg::convert_gif_to_mp4(orig_path) {
-                        player.start(&mp4, spd, true, 0.0);
-                    }
+                    let gif_path = orig_path.clone();
+                    let hwnd_raw = tray_hwnd.0 as isize;
+                    std::thread::spawn(move || {
+                        if let Some(mp4) = ffmpeg::convert_gif_to_mp4(&gif_path) {
+                            let payload = Box::into_raw(Box::new((gif_path, mp4)));
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(hwnd_raw as *mut _),
+                                    WM_GIF_READY,
+                                    WPARAM(0),
+                                    LPARAM(payload as isize),
+                                );
+                            }
+                        }
+                    });
                 } else {
                     player.start(orig_path, spd, true, 0.0);
                 }
@@ -433,6 +458,23 @@ unsafe extern "system" fn tray_wnd_proc(
                         for slot in &mut st.slots {
                             if slot.source_path.as_deref() == Some(yt_url.as_str()) {
                                 slot.player.start(&stream_url, spd, muted, vol);
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_GIF_READY => {
+            if lparam.0 != 0 {
+                let pair = Box::from_raw(lparam.0 as *mut (String, String));
+                let (gif_path, mp4_path) = *pair;
+                STATE.with(|s| {
+                    if let Some(ref mut st) = *s.borrow_mut() {
+                        let spd = st.config.playback_speed;
+                        for slot in &mut st.slots {
+                            if slot.source_path.as_deref() == Some(gif_path.as_str()) {
+                                slot.player.start(&mp4_path, spd, true, 0.0);
                             }
                         }
                     }
