@@ -27,6 +27,8 @@ pub struct AppConfig {
     pub shader_mouse_reactive: bool,
     #[serde(default = "default_true")]
     pub dark_mode: bool,
+    #[serde(default = "default_one")]
+    pub playback_speed: f32,
     pub auto_pause_fullscreen: bool,
     pub auto_pause_battery: bool,
     pub start_with_windows: bool,
@@ -45,6 +47,7 @@ impl Default for AppConfig {
             active_shader: None,
             shader_mouse_reactive: true,
             dark_mode: true,
+            playback_speed: 1.0,
             auto_pause_fullscreen: true,
             auto_pause_battery: true,
             start_with_windows: false,
@@ -55,6 +58,10 @@ impl Default for AppConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_one() -> f32 {
+    1.0
 }
 
 pub fn app_data_dir() -> PathBuf {

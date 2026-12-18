@@ -92,8 +92,9 @@ impl NativeMediaPlayer {
     }
 
     /// Safe-swap: builds and starts the new MediaEngine before shutting down the old one.
-    pub fn start(&mut self, video_path: &str) -> bool {
-        if !Path::new(video_path).exists() {
+    pub fn start(&mut self, video_path: &str, speed: f32) -> bool {
+        let is_http = video_path.starts_with("http://") || video_path.starts_with("https://");
+        if !is_http && !Path::new(video_path).exists() {
             return false;
         }
 
@@ -135,12 +136,17 @@ impl NativeMediaPlayer {
             let _ = new_engine.SetLoop(true);
             let _ = new_engine.SetMuted(true);
 
-            let url = format!("file:///{}", video_path.replace('\\', "/"));
+            let url = if is_http {
+                video_path.to_string()
+            } else {
+                format!("file:///{}", video_path.replace('\\', "/"))
+            };
             let bstr = BSTR::from(&url);
             if new_engine.SetSource(&bstr).is_err() || new_engine.Play().is_err() {
                 let _ = new_engine.Shutdown();
                 return false;
             }
+            let _ = new_engine.SetPlaybackRate(speed.clamp(0.25, 2.0) as f64);
 
             if let Some(old_engine) = self.engine.take() {
                 let _ = old_engine.Shutdown();
@@ -193,6 +199,14 @@ impl NativeMediaPlayer {
 
     pub fn toggle_pause(&mut self) {
         self.set_paused(!self.is_paused);
+    }
+
+    pub fn set_playback_speed(&mut self, speed: f32) {
+        if let Some(ref engine) = self.engine {
+            unsafe {
+                let _ = engine.SetPlaybackRate(speed.clamp(0.25, 2.0) as f64);
+            }
+        }
     }
 }
 

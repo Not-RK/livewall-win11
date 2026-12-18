@@ -258,3 +258,37 @@ pub fn download_youtube_segment(
     fs::rename(&raw_tmp, &final_path).map_err(|e| format!("Save failed: {e}"))?;
     Ok(final_path.to_string_lossy().into_owned())
 }
+
+pub fn resolve_stream_url(url: &str) -> Result<String, String> {
+    let ytdlp = ensure_ytdlp()?;
+    let out = Command::new(&ytdlp)
+        .args([
+            "-f",
+            "bv*[height<=1080][ext=mp4]/b[height<=1080][ext=mp4]/b[height<=1080]",
+            "-g",
+            "--no-playlist",
+            "--no-warnings",
+            url.trim(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("yt-dlp stream failed: {e}"))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let msg = err.lines().last().unwrap_or("Stream resolve failed").trim();
+        return Err(format!("YouTube stream failed: {msg}"));
+    }
+
+    let resolved = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if resolved.starts_with("http") {
+        Ok(resolved)
+    } else {
+        Err("Could not extract playable YouTube stream URL.".to_string())
+    }
+}

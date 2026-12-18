@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 pub const WM_UI_PLAY_PAUSE: u32 = 0x8000 + 20;
 pub const WM_UI_RELOAD_CONFIG: u32 = 0x8000 + 21;
 pub const WM_UI_APPLY_WALLPAPER: u32 = 0x8000 + 22;
+pub const WM_UI_SET_SPEED: u32 = 0x8000 + 23;
 
 const SHADERS: [(&str, &str, Color32); 6] = [
     ("Nebula Drift", "Deep-space glowing orbs · Audio + Mouse", Color32::from_rgb(59, 130, 246)),
@@ -36,6 +37,7 @@ const SHADERS: [(&str, &str, Color32); 6] = [
 enum NavTab {
     Library,
     Discover,
+    Youtube,
     Shaders,
     Settings,
 }
@@ -149,18 +151,18 @@ struct Palette {
 
 impl Palette {
     fn from_mode(dark: bool) -> Self {
-        let accent = Color32::from_rgb(236, 72, 153); // Aura-inspired vibrant rose-pink
+        let accent = Color32::from_rgb(249, 115, 22); // FerroPane Rust-orange
         if dark {
             Self {
-                bg: Color32::from_rgb(17, 19, 24),
-                rail_bg: Color32::from_rgb(23, 26, 34),
-                card_bg: Color32::from_rgb(26, 30, 39),
-                pill_bg: Color32::from_rgb(36, 41, 53),
-                border: Color32::from_rgb(46, 52, 66),
+                bg: Color32::from_rgb(16, 18, 24),
+                rail_bg: Color32::from_rgb(22, 25, 33),
+                card_bg: Color32::from_rgb(26, 30, 40),
+                pill_bg: Color32::from_rgb(36, 41, 54),
+                border: Color32::from_rgb(46, 52, 68),
                 text: Color32::from_rgb(243, 244, 246),
                 subtext: Color32::from_rgb(156, 163, 175),
                 accent,
-                accent_soft: Color32::from_rgba_unmultiplied(236, 72, 153, 45),
+                accent_soft: Color32::from_rgba_unmultiplied(249, 115, 22, 42),
             }
         } else {
             Self {
@@ -206,6 +208,8 @@ struct LiveWallApp {
     yt_busy: bool,
     yt_rx: Option<Receiver<YoutubeEvent>>,
     yt_modal: Option<YoutubeImportState>,
+    yt_stream_url: String,
+    selected_item: Option<String>,
     status_note: String,
 }
 
@@ -236,6 +240,8 @@ impl LiveWallApp {
                     .load_texture("app_icon", color_img, egui::TextureOptions::LINEAR)
             });
 
+        let selected_item = config.wallpaper_path.clone().or_else(|| config.recent_wallpapers.first().cloned());
+
         Self {
             config,
             monitors,
@@ -264,7 +270,9 @@ impl LiveWallApp {
             yt_busy: false,
             yt_rx: None,
             yt_modal: None,
-            status_note: "Media Foundation · iGPU".to_string(),
+            yt_stream_url: String::new(),
+            selected_item,
+            status_note: "DXGI · Media Foundation".to_string(),
         }
     }
 
@@ -663,34 +671,62 @@ impl eframe::App for LiveWallApp {
         // Modals (Compression Prompt & Progress)
         self.draw_modals(ctx, &pal);
 
-        // 1. Top Header Bar (Aura Style)
-        egui::TopBottomPanel::top("aura_header")
-            .frame(egui::Frame::none().fill(pal.bg).inner_margin(egui::Margin::symmetric(16.0, 10.0)))
+        // 1. Top Toolbar (Wallpaper Engine Classic Style)
+        egui::TopBottomPanel::top("we_toolbar")
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.rail_bg)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .inner_margin(egui::Margin::symmetric(14.0, 9.0)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(ref ic) = self.app_icon {
                         ui.add(egui::Image::new(ic).fit_to_exact_size(Vec2::new(22.0, 22.0)).rounding(5.0));
                         ui.add_space(4.0);
                     }
-                    ui.label(RichText::new("FerroPane").size(19.0).strong().color(pal.text));
-                    ui.label(
-                        RichText::new(format!("({} wallpapers)", self.config.recent_wallpapers.len()))
-                            .size(12.5)
-                            .color(pal.subtext),
-                    );
+                    ui.label(RichText::new("FerroPane").size(17.5).strong().color(pal.text));
+                    ui.add_space(12.0);
+
+                    for (t, lbl) in [
+                        (NavTab::Library, "Installed"),
+                        (NavTab::Discover, "Discover"),
+                        (NavTab::Youtube, "YouTube Stream"),
+                        (NavTab::Shaders, "Shaders"),
+                        (NavTab::Settings, "Settings"),
+                    ] {
+                        let active = self.tab == t;
+                        let btn = egui::Button::new(
+                            RichText::new(lbl)
+                                .size(12.5)
+                                .strong()
+                                .color(if active { Color32::WHITE } else { pal.text }),
+                        )
+                        .fill(if active { pal.accent } else { pal.pill_bg })
+                        .min_size(Vec2::new(72.0, 28.0))
+                        .rounding(8.0);
+                        if ui.add(btn).clicked() {
+                            self.tab = t;
+                            if t == NavTab::Discover && self.online_items.is_empty() && !self.online_busy {
+                                self.start_online_search();
+                            }
+                        }
+                        ui.add_space(4.0);
+                    }
+
                     if let Some(upd) = self.available_update.clone() {
-                        ui.add_space(10.0);
+                        ui.add_space(6.0);
                         if ui
                             .add_enabled(
                                 !self.update_busy,
                                 egui::Button::new(
-                                    RichText::new(format!("Update to {} Available!", upd.version))
-                                        .size(12.0)
+                                    RichText::new(format!("Update {}", upd.version))
+                                        .size(11.5)
                                         .strong()
                                         .color(Color32::WHITE),
                                 )
                                 .fill(Color32::from_rgb(16, 185, 129))
-                                .rounding(14.0),
+                                .rounding(8.0),
                             )
                             .clicked()
                         {
@@ -701,10 +737,10 @@ impl eframe::App for LiveWallApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("+ Add Folder").size(12.5).color(pal.text))
+                                egui::Button::new(RichText::new("+ Folder").size(12.0).color(pal.text))
                                     .fill(pal.pill_bg)
-                                    .min_size(Vec2::new(108.0, 30.0))
-                                    .rounding(15.0),
+                                    .min_size(Vec2::new(84.0, 28.0))
+                                    .rounding(8.0),
                             )
                             .clicked()
                         {
@@ -721,10 +757,10 @@ impl eframe::App for LiveWallApp {
                         ui.add_space(6.0);
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("+ Add Video").size(12.5).strong().color(Color32::WHITE))
-                                    .fill(pal.accent)
-                                    .min_size(Vec2::new(108.0, 30.0))
-                                    .rounding(15.0),
+                                egui::Button::new(RichText::new("+ Import").size(12.0).strong().color(Color32::WHITE))
+                                    .fill(Color32::from_rgb(56, 189, 248))
+                                    .min_size(Vec2::new(84.0, 28.0))
+                                    .rounding(8.0),
                             )
                             .clicked()
                         {
@@ -732,135 +768,164 @@ impl eframe::App for LiveWallApp {
                                 .add_filter("Animated Wallpapers", &["mp4", "mkv", "webm", "mov", "gif", "m4v", "avi", "wmv"])
                                 .pick_file()
                             {
-                                self.apply_wallpaper(file.to_string_lossy().into_owned());
+                                let p = file.to_string_lossy().into_owned();
+                                self.selected_item = Some(p.clone());
+                                self.apply_wallpaper(p);
                             }
                         }
                     });
                 });
             });
 
-        // 2. Bottom Now-Playing Bar (Aura Style)
-        egui::TopBottomPanel::bottom("aura_player_bar")
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.rail_bg)
-                    .stroke(Stroke::new(1.0, pal.border))
-                    .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let active_title = self
-                        .config
-                        .active_shader
-                        .clone()
-                        .or_else(|| {
-                            self.config.wallpaper_path.as_deref().and_then(|p| {
-                                Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned())
-                            })
-                        })
-                        .unwrap_or_else(|| "No Active Wallpaper".to_string());
-                    let short_active: String = if active_title.chars().count() > 38 {
-                        format!("{}...", active_title.chars().take(35).collect::<String>())
-                    } else {
-                        active_title
-                    };
-
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(short_active).size(12.5).strong().color(pal.text));
-                        let disp = if self.config.per_monitor {
-                            format!("Display {}", self.selected_monitor + 1)
-                        } else {
-                            "All Displays".to_string()
-                        };
-                        ui.label(RichText::new(disp).size(11.0).color(pal.subtext));
-                    });
-
-                    ui.add_space(((ui.available_width() - 360.0) / 2.0).max(12.0));
-
-                    if ui.add(egui::Button::new("|<").min_size(Vec2::new(30.0, 28.0)).rounding(14.0)).clicked() {
-                        self.step_wallpaper(-1);
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Play / Pause").color(Color32::WHITE).strong())
-                                .fill(pal.accent)
-                                .min_size(Vec2::new(96.0, 28.0))
-                                .rounding(14.0),
-                        )
-                        .clicked()
-                    {
-                        notify_daemon(WM_UI_PLAY_PAUSE, 0);
-                    }
-                    if ui.add(egui::Button::new(">|").min_size(Vec2::new(30.0, 28.0)).rounding(14.0)).clicked() {
-                        self.step_wallpaper(1);
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(&self.status_note).size(11.5).color(pal.subtext));
-                    });
-                });
-            });
-
-        // 3. Compact Left Navigation Rail (Aura Style)
-        egui::SidePanel::left("aura_rail")
+        // 2. Right Properties Panel (Wallpaper Engine Classic)
+        egui::SidePanel::right("we_properties")
             .resizable(false)
-            .exact_width(82.0)
+            .exact_width(288.0)
             .frame(
                 egui::Frame::none()
                     .fill(pal.rail_bg)
                     .stroke(Stroke::new(1.0, pal.border))
-                    .inner_margin(egui::Margin::symmetric(8.0, 12.0)),
+                    .inner_margin(egui::Margin::same(14.0)),
             )
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    for (t, lbl) in [
-                        (NavTab::Library, "Library"),
-                        (NavTab::Discover, "Explore"),
-                        (NavTab::Shaders, "Shaders"),
-                    ] {
-                        let active = self.tab == t;
-                        let btn = egui::Button::new(
-                            RichText::new(lbl)
-                                .size(12.5)
-                                .strong()
-                                .color(if active { pal.accent } else { pal.text }),
-                        )
-                        .fill(if active { pal.accent_soft } else { Color32::TRANSPARENT })
-                        .min_size(Vec2::new(66.0, 42.0))
-                        .rounding(12.0);
-                        if ui.add(btn).clicked() {
-                            self.tab = t;
-                            if t == NavTab::Discover && self.online_items.is_empty() && !self.online_busy {
-                                self.start_online_search();
-                            }
-                        }
-                        ui.add_space(6.0);
-                    }
+                ui.label(RichText::new("Properties").size(14.5).strong().color(pal.text));
+                ui.add_space(8.0);
 
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                        let active = self.tab == NavTab::Settings;
-                        let btn = egui::Button::new(
-                            RichText::new("Settings")
-                                .size(12.5)
-                                .strong()
-                                .color(if active { pal.accent } else { pal.text }),
-                        )
-                        .fill(if active { pal.accent_soft } else { Color32::TRANSPARENT })
-                        .min_size(Vec2::new(66.0, 42.0))
-                        .rounding(12.0);
-                        if ui.add(btn).clicked() {
-                            self.tab = NavTab::Settings;
+                let preview_path = self
+                    .selected_item
+                    .clone()
+                    .or_else(|| self.config.wallpaper_path.clone());
+                let pw = ui.available_width();
+                let ph = (pw * 9.0 / 16.0).max(120.0);
+
+                if let Some(ref p) = preview_path {
+                    if let Some(tex) = self.get_or_load_thumb(ctx, p) {
+                        ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::new(pw, ph)).rounding(10.0));
+                    } else {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(pw, ph), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 10.0, pal.pill_bg);
+                    }
+                    ui.add_space(8.0);
+                    let title = if youtube::is_youtube_url(p) {
+                        "YouTube Live Stream".to_string()
+                    } else {
+                        Path::new(p)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| p.clone())
+                    };
+                    let short: String = if title.chars().count() > 32 {
+                        format!("{}...", title.chars().take(29).collect::<String>())
+                    } else {
+                        title
+                    };
+                    ui.label(RichText::new(short).size(13.0).strong().color(pal.text));
+                    let is_active = self.config.active_shader.is_none()
+                        && self.config.wallpaper_path.as_deref() == Some(p.as_str());
+                    ui.label(
+                        RichText::new(if is_active {
+                            "ACTIVE · DXGI · Smooth Loop"
+                        } else if youtube::is_youtube_url(p) {
+                            "STREAM · 0 MB Disk"
+                        } else {
+                            "Ready to Apply"
+                        })
+                        .size(11.0)
+                        .color(if is_active { Color32::from_rgb(56, 189, 248) } else { pal.subtext }),
+                    );
+                } else {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(pw, ph), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 10.0, pal.pill_bg);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(self.config.active_shader.as_deref().unwrap_or("No Wallpaper Selected")).size(13.0).strong().color(pal.text));
+                }
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                // Display Selector
+                ui.label(RichText::new("Display").size(11.5).color(pal.subtext));
+                ui.horizontal(|ui| {
+                    let all_disp = !self.config.per_monitor;
+                    if ui.add(egui::Button::new(RichText::new("All").size(11.5).color(if all_disp { Color32::WHITE } else { pal.text })).fill(if all_disp { pal.accent } else { pal.pill_bg }).rounding(6.0)).clicked() {
+                        self.config.per_monitor = false;
+                        self.config.save();
+                        notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
+                    }
+                    for (idx, _) in self.monitors.iter().enumerate() {
+                        let act = self.config.per_monitor && self.selected_monitor == idx;
+                        if ui.add(egui::Button::new(RichText::new(format!("Monitor {}", idx + 1)).size(11.5).color(if act { Color32::WHITE } else { pal.text })).fill(if act { pal.accent } else { pal.pill_bg }).rounding(6.0)).clicked() {
+                            self.config.per_monitor = true;
+                            self.selected_monitor = idx;
+                            self.config.save();
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+                // Playback Speed Slider
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Playback Speed").size(12.0).color(pal.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{:.2}x", self.config.playback_speed)).size(11.5).strong().color(Color32::from_rgb(56, 189, 248)));
+                    });
+                });
+                let mut spd = self.config.playback_speed;
+                if ui.add(egui::Slider::new(&mut spd, 0.25..=2.0).step_by(0.05).show_value(false)).changed() {
+                    self.config.playback_speed = spd;
+                    self.config.save();
+                    notify_daemon(WM_UI_SET_SPEED, 0);
+                }
+
+                ui.add_space(10.0);
+                let mut changed = false;
+                changed |= toggle_row(ui, "Auto-Pause Fullscreen", &mut self.config.auto_pause_fullscreen, &pal);
+                ui.add_space(6.0);
+                changed |= toggle_row(ui, "Auto-Pause Battery", &mut self.config.auto_pause_battery, &pal);
+                if changed {
+                    self.config.save();
+                    notify_daemon(WM_UI_RELOAD_CONFIG, 0);
+                }
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(&self.status_note).size(11.0).color(pal.subtext));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new("|<").min_size(Vec2::new(34.0, 30.0)).rounding(8.0).fill(pal.pill_bg)).clicked() {
+                            self.step_wallpaper(-1);
+                        }
+                        if ui.add(egui::Button::new("Play / Pause").min_size(Vec2::new(112.0, 30.0)).rounding(8.0).fill(pal.pill_bg)).clicked() {
+                            notify_daemon(WM_UI_PLAY_PAUSE, 0);
+                        }
+                        if ui.add(egui::Button::new(">|").min_size(Vec2::new(34.0, 30.0)).rounding(8.0).fill(pal.pill_bg)).clicked() {
+                            self.step_wallpaper(1);
                         }
                     });
+                    ui.add_space(8.0);
+                    if let Some(p) = preview_path.clone() {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Apply Wallpaper").size(13.0).strong().color(Color32::WHITE))
+                                    .fill(pal.accent)
+                                    .min_size(Vec2::new(ui.available_width(), 36.0))
+                                    .rounding(10.0),
+                            )
+                            .clicked()
+                        {
+                            self.apply_wallpaper(p);
+                        }
+                    }
                 });
             });
 
-        // 4. Main Content Area
+        // 3. Main Content Area (70% Grid / Views)
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal.bg).inner_margin(egui::Margin::same(16.0)))
+            .frame(egui::Frame::none().fill(pal.bg).inner_margin(egui::Margin::same(14.0)))
             .show(ctx, |ui| match self.tab {
                 NavTab::Library => self.draw_library_view(ctx, ui, &pal),
                 NavTab::Discover => self.draw_discover_view(ctx, ui, &pal),
+                NavTab::Youtube => self.draw_youtube_view(ui, &pal),
                 NavTab::Shaders => self.draw_shaders_view(ui, &pal),
                 NavTab::Settings => self.draw_settings_view(ctx, ui, &pal),
             });
@@ -1276,7 +1341,8 @@ impl LiveWallApp {
             return;
         }
 
-        let cols_count = ((ui.available_width() / 245.0).floor() as usize).clamp(2, 4);
+        let cols_count = ((ui.available_width() / 195.0).floor() as usize).clamp(2, 4);
+        let mut to_select: Option<String> = None;
         let mut to_apply: Option<String> = None;
         let mut to_fav: Option<String> = None;
         let mut to_del: Option<String> = None;
@@ -1287,14 +1353,15 @@ impl LiveWallApp {
                     for (i, path) in chunk.iter().enumerate() {
                         let is_active = self.config.active_shader.is_none()
                             && self.config.wallpaper_path.as_deref() == Some(path.as_str());
+                        let is_sel = self.selected_item.as_deref() == Some(path.as_str());
                         let is_fav = self.config.is_favorite(path);
                         let tex = self.get_or_load_thumb(ctx, path);
                         let raw_name = Path::new(path)
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_else(|| path.clone());
-                        let short_name: String = if raw_name.chars().count() > 26 {
-                            format!("{}...", raw_name.chars().take(23).collect::<String>())
+                        let short_name: String = if raw_name.chars().count() > 22 {
+                            format!("{}...", raw_name.chars().take(19).collect::<String>())
                         } else {
                             raw_name
                         };
@@ -1304,36 +1371,49 @@ impl LiveWallApp {
 
                         egui::Frame::none()
                             .fill(pal.card_bg)
-                            .stroke(Stroke::new(if is_active { 1.5 } else { 1.0 }, if is_active { pal.accent } else { pal.border }))
-                            .rounding(12.0)
-                            .inner_margin(8.0)
+                            .stroke(Stroke::new(
+                                if is_active || is_sel { 1.6 } else { 1.0 },
+                                if is_active {
+                                    pal.accent
+                                } else if is_sel {
+                                    Color32::from_rgb(56, 189, 248)
+                                } else {
+                                    pal.border
+                                },
+                            ))
+                            .rounding(10.0)
+                            .inner_margin(7.0)
                             .show(&mut cols[i], |ui| {
                                 let w = ui.available_width();
-                                let h = (w * 9.0 / 16.0).max(96.0);
+                                let h = (w * 9.0 / 16.0).max(84.0);
                                 if let Some(t) = tex {
-                                    let resp = ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::new(w, h)).rounding(9.0).sense(egui::Sense::click()));
-                                    if resp.clicked() {
+                                    let resp = ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::new(w, h)).rounding(7.0).sense(egui::Sense::click()));
+                                    if resp.double_clicked() {
                                         to_apply = Some(path.clone());
+                                    } else if resp.clicked() {
+                                        to_select = Some(path.clone());
                                     }
                                 } else {
                                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::click());
-                                    ui.painter().rect_filled(rect, 9.0, pal.pill_bg);
-                                    if resp.clicked() {
+                                    ui.painter().rect_filled(rect, 7.0, pal.pill_bg);
+                                    if resp.double_clicked() {
                                         to_apply = Some(path.clone());
+                                    } else if resp.clicked() {
+                                        to_select = Some(path.clone());
                                     }
                                 }
-                                ui.add_space(6.0);
-                                ui.label(RichText::new(short_name).size(12.5).strong().color(pal.text));
-                                ui.label(RichText::new(format!("{size_mb:.1} MB")).size(11.0).color(pal.subtext));
-                                ui.add_space(6.0);
+                                ui.add_space(5.0);
+                                ui.label(RichText::new(short_name).size(12.0).strong().color(pal.text));
+                                ui.label(RichText::new(format!("{size_mb:.1} MB")).size(10.5).color(pal.subtext));
+                                ui.add_space(5.0);
                                 ui.horizontal(|ui| {
                                     let apply_lbl = if is_active { "Active" } else { "Apply" };
                                     if ui
                                         .add(
-                                            egui::Button::new(RichText::new(apply_lbl).size(11.5).color(if is_active { Color32::WHITE } else { pal.text }))
+                                            egui::Button::new(RichText::new(apply_lbl).size(11.0).color(if is_active { Color32::WHITE } else { pal.text }))
                                                 .fill(if is_active { pal.accent } else { pal.pill_bg })
-                                                .min_size(Vec2::new(64.0, 26.0))
-                                                .rounding(13.0),
+                                                .min_size(Vec2::new(54.0, 24.0))
+                                                .rounding(8.0),
                                         )
                                         .clicked()
                                     {
@@ -1341,30 +1421,34 @@ impl LiveWallApp {
                                     }
                                     if ui
                                         .add(
-                                            egui::Button::new(RichText::new("Fav").size(11.0).color(if is_fav { Color32::WHITE } else { pal.text }))
+                                            egui::Button::new(RichText::new("★").size(11.0).color(if is_fav { Color32::WHITE } else { pal.text }))
                                                 .fill(if is_fav { pal.accent } else { pal.pill_bg })
-                                                .min_size(Vec2::new(38.0, 26.0))
-                                                .rounding(13.0),
+                                                .min_size(Vec2::new(26.0, 24.0))
+                                                .rounding(8.0),
                                         )
                                         .clicked()
                                     {
                                         to_fav = Some(path.clone());
                                     }
-                                    if ui.add(egui::Button::new(RichText::new("Dir").size(11.0)).fill(pal.pill_bg).min_size(Vec2::new(34.0, 26.0)).rounding(13.0)).clicked() {
+                                    if ui.add(egui::Button::new(RichText::new("Dir").size(10.5)).fill(pal.pill_bg).min_size(Vec2::new(28.0, 24.0)).rounding(8.0)).clicked() {
                                         let _ = Command::new("explorer").arg(format!("/select,{path}")).spawn();
                                     }
-                                    if ui.add(egui::Button::new(RichText::new("Del").size(11.0)).fill(pal.pill_bg).min_size(Vec2::new(34.0, 26.0)).rounding(13.0)).clicked() {
+                                    if ui.add(egui::Button::new(RichText::new("×").size(11.5)).fill(pal.pill_bg).min_size(Vec2::new(24.0, 24.0)).rounding(8.0)).clicked() {
                                         to_del = Some(path.clone());
                                     }
                                 });
                             });
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
             }
         });
 
+        if let Some(p) = to_select {
+            self.selected_item = Some(p);
+        }
         if let Some(p) = to_apply {
+            self.selected_item = Some(p.clone());
             self.apply_wallpaper(p);
         }
         if let Some(p) = to_fav {
@@ -1608,6 +1692,73 @@ impl LiveWallApp {
         if let Some((u, id, apply)) = dl_req {
             self.start_online_download(u, id, apply);
         }
+    }
+
+    fn draw_youtube_view(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        egui::Frame::none()
+            .fill(pal.card_bg)
+            .stroke(Stroke::new(1.0, pal.border))
+            .rounding(12.0)
+            .inner_margin(18.0)
+            .show(ui, |ui| {
+                ui.label(RichText::new("YouTube Live Stream (0 MB Disk)").size(16.0).strong().color(pal.text));
+                ui.label(RichText::new("Stream long 1hr+ ambient, lofi, or scenic YouTube videos directly onto your desktop without downloading.").size(12.0).color(pal.subtext));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.yt_stream_url).desired_width(360.0).hint_text("https://youtube.com/watch?v=..."));
+                    if ui
+                        .add_enabled(
+                            !self.yt_busy && !self.yt_stream_url.trim().is_empty(),
+                            egui::Button::new(RichText::new("Stream Live").color(Color32::WHITE).strong())
+                                .fill(pal.accent)
+                                .min_size(Vec2::new(120.0, 30.0))
+                                .rounding(8.0),
+                        )
+                        .clicked()
+                    {
+                        let u = self.yt_stream_url.trim().to_string();
+                        self.selected_item = Some(u.clone());
+                        self.commit_apply_wallpaper(u);
+                        self.status_note = "Resolving YouTube stream...".to_string();
+                    }
+                });
+            });
+
+        ui.add_space(12.0);
+
+        egui::Frame::none()
+            .fill(pal.card_bg)
+            .stroke(Stroke::new(1.0, pal.border))
+            .rounding(12.0)
+            .inner_margin(18.0)
+            .show(ui, |ui| {
+                ui.label(RichText::new("YouTube Auto-Trim & Offline Loop").size(16.0).strong().color(pal.text));
+                ui.label(RichText::new("Fetch metadata, pick a 15s–30s loopable segment (uses Most Replayed heatmap), and save an optimized offline .mp4.").size(12.0).color(pal.subtext));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.direct_url).desired_width(360.0).hint_text("Paste YouTube URL to trim & download..."));
+                    if ui
+                        .add_enabled(
+                            !self.yt_busy && !self.direct_url.trim().is_empty(),
+                            egui::Button::new(RichText::new(if self.yt_busy { "Fetching..." } else { "Fetch & Trim" }).color(Color32::WHITE).strong())
+                                .fill(Color32::from_rgb(56, 189, 248))
+                                .min_size(Vec2::new(120.0, 30.0))
+                                .rounding(8.0),
+                        )
+                        .clicked()
+                    {
+                        let u = self.direct_url.trim().to_string();
+                        let (tx, rx) = mpsc::channel();
+                        self.yt_rx = Some(rx);
+                        self.yt_busy = true;
+                        self.status_note = "Fetching YouTube metadata...".to_string();
+                        std::thread::spawn(move || {
+                            let res = youtube::fetch_youtube_info(&u);
+                            let _ = tx.send(YoutubeEvent::Meta(res));
+                        });
+                    }
+                });
+            });
     }
 
     fn draw_shaders_view(&mut self, ui: &mut egui::Ui, pal: &Palette) {
