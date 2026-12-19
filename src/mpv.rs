@@ -117,6 +117,7 @@ impl MpvPlayer {
 
         let mut args = vec![
             format!("--wid={wid}"),
+            "--no-config".to_string(),
             "--vo=gpu-next".to_string(),
             "--gpu-context=d3d11".to_string(),
             "--hwdec=d3d11va".to_string(),

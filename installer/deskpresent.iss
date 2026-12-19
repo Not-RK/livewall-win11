@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8E4C9A12-3F7B-4C8A-9D1E-5B6A2E1F4C90}
 AppName=DeskPresent
-AppVersion=0.7.2
+AppVersion=0.7.3
 AppPublisher=Not-RK
 DefaultDirName={localappdata}\DeskPresent
 DefaultGroupName=DeskPresent
