@@ -8,7 +8,6 @@ mod ffmpeg;
 mod media;
 mod mpv;
 mod online;
-#[cfg(windows)]
 mod shader;
 mod ui;
 mod updater;
@@ -782,7 +781,7 @@ mod linux_app {
         WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SEEK,
         WM_UI_SET_AUDIO, WM_UI_SET_GRADE, WM_UI_SET_SPEED,
     };
-    use super::{autopause, desktop, ffmpeg, ui, youtube};
+    use super::{autopause, desktop, ffmpeg, shader, ui, youtube};
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::process::{Command, Stdio};
@@ -866,6 +865,17 @@ mod linux_app {
 
     fn apply_active_mode(st: &mut LinuxState, tx: &Sender<DaemonMsg>) {
         stop_all(st);
+        if let Some(ref shader_name) = st.config.active_shader {
+            if let Ok((canvas_path, glsl_path)) = shader::prepare_linux_shader(shader_name) {
+                let mut slot = LinuxSlot {
+                    player: MpvPlayer::new(String::new()),
+                    source_path: None,
+                };
+                slot.player.start_shader(&canvas_path, &glsl_path);
+                st.slots.push(slot);
+            }
+            return;
+        }
         if st.config.per_monitor {
             for mon in desktop::enumerate_monitors() {
                 let path_opt = st

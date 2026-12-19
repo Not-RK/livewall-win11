@@ -342,25 +342,54 @@ mod imp {
             contrast: f32,
             saturation: f32,
         ) -> bool {
+            self.start_internal(
+                video_path,
+                speed,
+                muted,
+                volume,
+                brightness,
+                contrast,
+                saturation,
+                None,
+            )
+        }
+
+        pub fn start_shader(&mut self, blank_video: &str, shader_glsl: &str) -> bool {
+            self.start_internal(blank_video, 1.0, true, 0.0, 0.0, 1.0, 1.0, Some(shader_glsl))
+        }
+
+        fn start_internal(
+            &mut self,
+            video_path: &str,
+            speed: f32,
+            muted: bool,
+            volume: f32,
+            brightness: f32,
+            contrast: f32,
+            saturation: f32,
+            glsl_shader: Option<&str>,
+        ) -> bool {
             let is_http = video_path.starts_with("http://") || video_path.starts_with("https://");
             if !is_http && !Path::new(video_path).exists() {
                 return false;
             }
 
-            // Reuse running mpvpaper / mpv instance via Unix socket IPC if alive
-            if let Some(ref mut ch) = self.child {
-                if matches!(ch.try_wait(), Ok(None)) {
-                    let escaped = serde_json::to_string(video_path)
-                        .unwrap_or_else(|_| format!("\"{video_path}\""));
-                    if self
-                        .send_ipc(&format!("{{\"command\":[\"loadfile\",{escaped},\"replace\"]}}"))
-                        .is_some()
-                    {
-                        self.set_playback_speed(speed);
-                        self.set_audio(muted, volume);
-                        self.set_color_grade(brightness, contrast, saturation);
-                        self.set_paused(false);
-                        return true;
+            // Reuse running mpvpaper / mpv instance via Unix socket IPC when no shader swap is needed
+            if glsl_shader.is_none() {
+                if let Some(ref mut ch) = self.child {
+                    if matches!(ch.try_wait(), Ok(None)) {
+                        let escaped = serde_json::to_string(video_path)
+                            .unwrap_or_else(|_| format!("\"{video_path}\""));
+                        if self
+                            .send_ipc(&format!("{{\"command\":[\"loadfile\",{escaped},\"replace\"]}}"))
+                            .is_some()
+                        {
+                            self.set_playback_speed(speed);
+                            self.set_audio(muted, volume);
+                            self.set_color_grade(brightness, contrast, saturation);
+                            self.set_paused(false);
+                            return true;
+                        }
                     }
                 }
             }
@@ -397,6 +426,9 @@ mod imp {
                     ];
                     if is_http {
                         opts.push("ytdl=no".to_string());
+                    }
+                    if let Some(glsl) = glsl_shader {
+                        opts.push(format!("glsl-shaders=\"{glsl}\""));
                     }
                     let opts_str = opts.join(" ");
                     let target = if self.monitor_name.is_empty() {
@@ -452,6 +484,9 @@ mod imp {
             }
             if is_http {
                 args.push("--ytdl=no".to_string());
+            }
+            if let Some(glsl) = glsl_shader {
+                args.push(format!("--glsl-shaders={glsl}"));
             }
             args.push(video_path.to_string());
 

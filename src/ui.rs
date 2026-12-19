@@ -425,7 +425,11 @@ impl DeskPresentApp {
         self.config.save();
         notify_daemon(WM_UI_RELOAD_CONFIG, 0);
         notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
-        self.status_note = format!("D3D11 Shader · {name}");
+        self.status_note = if cfg!(windows) {
+            format!("D3D11 Shader · {name}")
+        } else {
+            format!("GLSL Shader (mpv) · {name}")
+        };
     }
 
     fn start_update_check(&mut self) {
