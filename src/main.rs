@@ -828,6 +828,36 @@ mod linux_app {
         st.slots.clear();
     }
 
+    fn export_lock_frame(media_src: &str) {
+        let src = media_src.to_string();
+        let dest = app_data_dir().join("lock_frame.jpg");
+        std::thread::spawn(move || {
+            let ffmpeg_bin = super::config::find_tool("ffmpeg");
+            let tmp = dest.with_extension("tmp.jpg");
+            let status = Command::new(&ffmpeg_bin)
+                .args([
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    "1",
+                    "-i",
+                    &src,
+                    "-vframes",
+                    "1",
+                    "-update",
+                    "1",
+                    &tmp.to_string_lossy(),
+                ])
+                .status();
+            if matches!(status, Ok(s) if s.success()) && tmp.exists() {
+                let _ = std::fs::rename(&tmp, &dest);
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        });
+    }
+
     fn start_source_for_slot(
         slot: &mut LinuxSlot,
         orig_path: &str,
@@ -849,8 +879,10 @@ mod linux_app {
 
         let cached = ffmpeg::get_cached_path(orig_path);
         if cached.exists() {
+            let c_str = cached.to_string_lossy().into_owned();
+            export_lock_frame(&c_str);
             slot.player.start(
-                &cached.to_string_lossy(),
+                &c_str,
                 cfg.playback_speed,
                 true,
                 0.0,
@@ -867,6 +899,7 @@ mod linux_app {
                 }
             });
         } else {
+            export_lock_frame(orig_path);
             slot.player.start(
                 orig_path,
                 cfg.playback_speed,

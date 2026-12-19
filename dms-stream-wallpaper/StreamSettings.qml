@@ -6,6 +6,13 @@ PluginSettings {
     id: root
     pluginId: "streamWallpaper"
 
+    ToggleSetting {
+        settingKey: "serviceEnabled"
+        label: "Enable Live Wallpaper Service"
+        description: "Master ON/OFF switch for streamWallpaper (stops mpvpaper cleanly when OFF)"
+        defaultValue: true
+    }
+
     StringSetting {
         settingKey: "targetScreen"
         label: "Target Monitor"
@@ -81,6 +88,20 @@ PluginSettings {
         settingKey: "autoMatugen"
         label: "Sync Dynamic Colors (matugen)"
         description: "Extract one frame with ffmpeg and update DMS colors via dms matugen queue"
+        defaultValue: false
+    }
+
+    ToggleSetting {
+        settingKey: "syncLockFrame"
+        label: "Sync Lockscreen Frame"
+        description: "Exports 1 video frame and temporarily sets it while locked so DMS/hyprlock matches the live wallpaper"
+        defaultValue: true
+    }
+
+    ToggleSetting {
+        settingKey: "useDeskpresentDaemon"
+        label: "Sync with DeskPresent Daemon"
+        description: "Also forward Live ON/OFF state to DeskPresent Linux daemon socket if installed"
         defaultValue: false
     }
 

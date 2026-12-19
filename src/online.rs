@@ -172,45 +172,92 @@ pub fn fetch_wallpaperwaves_page(query: &str, page: u32) -> Result<Vec<OnlineWal
         format!("https://wallpaperwaves.com/page/{page}/?s={}", q.replace(' ', "+"))
     };
 
-    let html = agent()
-        .get(&url)
-        .call()
-        .map_err(|e| format!("WallpaperWaves error: {e}"))?
-        .into_string()
-        .map_err(|e| format!("Read error: {e}"))?;
-
     let mut items = Vec::new();
     let mut seen = HashSet::new();
-    let marker = "https://wallpaperwaves.com/wp-content/uploads/";
 
+    let html_res: Result<String, String> = agent()
+        .get(&url)
+        .call()
+        .map_err(|e| format!("WallpaperWaves error: {e}"))
+        .and_then(|r| r.into_string().map_err(|e| format!("Read error: {e}")));
+
+    match html_res {
+        Ok(html) => {
+            parse_wallpaperwaves_html(&html, "", &mut seen, &mut items, 24);
+            Ok(items)
+        }
+        Err(first_err) if !q.is_empty() && page <= 1 => {
+            let q_low = q.to_lowercase();
+            let pages: Vec<String> = std::thread::scope(|s| {
+                let handles: Vec<_> = [
+                    "https://wallpaperwaves.com/",
+                    "https://wallpaperwaves.com/page/2/",
+                    "https://wallpaperwaves.com/page/3/",
+                ]
+                .iter()
+                .map(|u| s.spawn(move || agent().get(u).call().ok().and_then(|r| r.into_string().ok())))
+                .collect();
+                handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+            });
+            if pages.is_empty() {
+                return Err(format!("WallpaperWaves error: {first_err}"));
+            }
+            for html in &pages {
+                parse_wallpaperwaves_html(html, &q_low, &mut seen, &mut items, 24);
+            }
+            Ok(items)
+        }
+        Err(e) => Err(format!("WallpaperWaves error: {e}")),
+    }
+}
+
+fn slug_to_title(slug: &str) -> String {
+    slug.split('-')
+        .map(|w| {
+            let mut ch = w.chars();
+            match ch.next() {
+                Some(c) => format!("{}{}", c.to_uppercase(), ch.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn matches_query(slug: &str, title: &str, q_low: &str) -> bool {
+    if q_low.is_empty() {
+        return true;
+    }
+    let slug_low = slug.to_lowercase();
+    let title_low = title.to_lowercase();
+    q_low
+        .split_whitespace()
+        .all(|w| slug_low.contains(w) || title_low.contains(w))
+}
+
+fn parse_wallpaperwaves_html(
+    html: &str,
+    q_low: &str,
+    seen: &mut HashSet<String>,
+    items: &mut Vec<OnlineWallpaper>,
+    limit: usize,
+) {
+    let marker = "https://wallpaperwaves.com/wp-content/uploads/";
     for part in html.split(marker).skip(1) {
         let Some(end) = part.find("-preview.mp4") else {
             continue;
         };
-        let rel = &part[..end]; // e.g. "2026/12/cozy-frogs-and-green-plants"
+        let rel = &part[..end];
         if rel.contains('"') || rel.contains('<') || rel.len() > 140 {
             continue;
         }
         let slug = rel.rsplit('/').next().unwrap_or(rel);
-        if !seen.insert(slug.to_string()) {
+        let title = slug_to_title(slug);
+        if !matches_query(slug, &title, q_low) || !seen.insert(slug.to_string()) {
             continue;
         }
-
-        let title = slug
-            .split('-')
-            .map(|w| {
-                let mut ch = w.chars();
-                match ch.next() {
-                    Some(c) => format!("{}{}", c.to_uppercase(), ch.as_str()),
-                    None => String::new(),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-
         let mp4_url = format!("{marker}{rel}-preview.mp4");
         let thumb_url = format!("{marker}{rel}-wallpaperwaves-com-768x432.webp");
-
         items.push(OnlineWallpaper {
             id: format!("ww_{slug}"),
             title,
@@ -219,33 +266,20 @@ pub fn fetch_wallpaperwaves_page(query: &str, page: u32) -> Result<Vec<OnlineWal
             mp4_url,
             variants: Vec::new(),
         });
-
-        if items.len() >= 24 {
+        if items.len() >= limit {
             break;
         }
     }
-
-    Ok(items)
 }
 
-/// Fetches live wallpapers (.mp4 + .webp thumbs) from LivelyWallpaper.app.
-pub fn fetch_livelyapp_page(query: &str, page: u32) -> Result<Vec<OnlineWallpaper>, String> {
-    let q = query.trim();
-    let cats = ["", "anime/", "cars/", "space/", "art-fantasy/", "games/", "nature/", "4k/"];
-    let idx = (page.saturating_sub(1) as usize).min(cats.len() - 1);
-    let url = format!("https://livelywallpaper.app/live-wallpapers/{}", cats[idx]);
-
-    let html = agent()
-        .get(&url)
-        .call()
-        .map_err(|e| format!("LivelyApp error: {e}"))?
-        .into_string()
-        .map_err(|e| format!("Read error: {e}"))?;
-
-    let mut items = Vec::new();
-    let mut seen = HashSet::new();
+fn parse_livelyapp_html(
+    html: &str,
+    q_low: &str,
+    seen: &mut HashSet<String>,
+    items: &mut Vec<OnlineWallpaper>,
+    limit: usize,
+) {
     let marker = "https://cdn.livelywallpaper.app/wallpapers/";
-
     for part in html.split(marker).skip(1) {
         let Some(end) = part.find("/preview.mp4") else {
             continue;
@@ -254,29 +288,14 @@ pub fn fetch_livelyapp_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
         if slug.contains('"') || slug.contains('/') || slug.len() > 100 {
             continue;
         }
-        if !q.is_empty() && !slug.to_lowercase().contains(&q.to_lowercase()) {
+        let title = slug_to_title(slug);
+        if !matches_query(slug, &title, q_low) || !seen.insert(slug.to_string()) {
             continue;
         }
-        if !seen.insert(slug.to_string()) {
-            continue;
-        }
-
-        let title = slug
-            .split('-')
-            .map(|w| {
-                let mut ch = w.chars();
-                match ch.next() {
-                    Some(c) => format!("{}{}", c.to_uppercase(), ch.as_str()),
-                    None => String::new(),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-
         let mp4_url = format!("{marker}{slug}/download.mp4");
         let hd_url = format!("{marker}{slug}/hd.mp4");
-        let thumb_url = format!("https://cdn.livelywallpaper.app/images/wallpapers/library/{slug}-640.webp");
-
+        let thumb_url =
+            format!("https://cdn.livelywallpaper.app/images/wallpapers/library/{slug}-640.webp");
         items.push(OnlineWallpaper {
             id: format!("lv_{slug}"),
             title,
@@ -288,12 +307,63 @@ pub fn fetch_livelyapp_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
                 QualityVariant { label: "HD".to_string(), url: hd_url },
             ],
         });
-
-        if items.len() >= 24 {
+        if items.len() >= limit {
             break;
         }
     }
+}
 
+/// Fetches live wallpapers (.mp4 + .webp thumbs) from LivelyWallpaper.app.
+/// When a search query is given on page 1, scans all category pages concurrently.
+pub fn fetch_livelyapp_page(query: &str, page: u32) -> Result<Vec<OnlineWallpaper>, String> {
+    let q_low = query.trim().to_lowercase();
+    let cats = [
+        "",
+        "anime/",
+        "cars/",
+        "space/",
+        "art-fantasy/",
+        "games/",
+        "nature/",
+        "4k/",
+    ];
+
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+
+    if !q_low.is_empty() && page <= 1 {
+        let pages: Vec<String> = std::thread::scope(|s| {
+            let handles: Vec<_> = cats
+                .iter()
+                .map(|c| {
+                    let url = format!("https://livelywallpaper.app/live-wallpapers/{c}");
+                    s.spawn(move || agent().get(&url).call().ok().and_then(|r| r.into_string().ok()))
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+        });
+        if pages.is_empty() {
+            return Err("LivelyApp search failed: network unreachable".to_string());
+        }
+        for html in &pages {
+            parse_livelyapp_html(html, &q_low, &mut seen, &mut items, 36);
+            if items.len() >= 36 {
+                break;
+            }
+        }
+        return Ok(items);
+    }
+
+    let idx = (page.saturating_sub(1) as usize).min(cats.len() - 1);
+    let url = format!("https://livelywallpaper.app/live-wallpapers/{}", cats[idx]);
+    let html = agent()
+        .get(&url)
+        .call()
+        .map_err(|e| format!("LivelyApp error: {e}"))?
+        .into_string()
+        .map_err(|e| format!("Read error: {e}"))?;
+
+    parse_livelyapp_html(&html, &q_low, &mut seen, &mut items, 24);
     Ok(items)
 }
 

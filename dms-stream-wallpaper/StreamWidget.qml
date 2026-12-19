@@ -12,6 +12,7 @@ PluginComponent {
 
     property string pluginId: "streamWallpaper"
 
+    readonly property bool serviceEnabled: Boolean(PluginService.getGlobalVar(pluginId, "serviceEnabled", true))
     readonly property string streamStatus: PluginService.getGlobalVar(pluginId, "status", "idle")
     readonly property string streamTitle: PluginService.getGlobalVar(pluginId, "resolvedTitle", "")
     readonly property string streamUrl: PluginService.getGlobalVar(pluginId, "currentUrl", "")
@@ -24,6 +25,10 @@ PluginComponent {
     readonly property var historyList: {
         const h = PluginService.getGlobalVar(pluginId, "history", []);
         return Array.isArray(h) ? h : [];
+    }
+    readonly property var storePresets: {
+        const s = PluginService.getGlobalVar(pluginId, "storePresets", []);
+        return Array.isArray(s) ? s : [];
     }
 
     readonly property bool isActive: streamStatus === "playing" || streamStatus === "paused" || streamStatus === "resolving"
@@ -97,14 +102,16 @@ PluginComponent {
         }
     }
 
-    popoutWidth: 360
-    popoutHeight: 380
+    popoutWidth: 370
+    popoutHeight: 450
 
     popoutContent: Component {
         PopoutComponent {
             id: popout
+            property bool showCurated: false
             headerText: "Stream Wallpaper"
             detailsText: {
+                if (!root.serviceEnabled || root.streamStatus === "off") return "Service OFF · 0% GPU & RAM";
                 if (root.streamStatus === "playing") return (root.activeScreen || "eDP-1") + " · " + root.gpuMode.toUpperCase();
                 if (root.streamStatus === "paused") return "Paused · " + root.gpuMode.toUpperCase();
                 if (root.streamStatus === "resolving") return "Resolving with yt-dlp...";
@@ -172,6 +179,11 @@ PluginComponent {
                             spacing: Theme.spacingS
 
                             DButton {
+                                text: root.serviceEnabled ? "Live: ON" : "Live: OFF"
+                                onClicked: root.callDaemon(["toggleService"])
+                            }
+
+                            DButton {
                                 text: root.isPaused ? "Resume" : "Pause"
                                 enabled: root.streamStatus === "playing" || root.streamStatus === "paused"
                                 onClicked: root.callDaemon(["togglePause"])
@@ -213,12 +225,20 @@ PluginComponent {
                     }
                 }
 
-                // Recent History
-                StyledText {
-                    text: "Recent Streams"
-                    font.pixelSize: Theme.fontSizeSmall
-                    color: Theme.onSurfaceVariant
-                    visible: root.historyList.length > 0
+                // History / DeskPresent Curated Store Switcher
+                Row {
+                    width: parent.width
+                    spacing: Theme.spacingS
+
+                    DButton {
+                        text: "Recent (" + root.historyList.length + ")"
+                        onClicked: popout.showCurated = false
+                    }
+
+                    DButton {
+                        text: "DeskPresent Store (" + root.storePresets.length + ")"
+                        onClicked: popout.showCurated = true
+                    }
                 }
 
                 Column {
@@ -226,10 +246,12 @@ PluginComponent {
                     spacing: Theme.spacingXS
 
                     Repeater {
-                        model: Math.min(root.historyList.length, 4)
+                        model: popout.showCurated ? Math.min(root.storePresets.length, 4) : Math.min(root.historyList.length, 4)
                         delegate: StyledRect {
                             required property int index
-                            readonly property var item: root.historyList[index] || {}
+                            readonly property var item: popout.showCurated
+                                ? (root.storePresets[index] || {})
+                                : (root.historyList[index] || {})
                             width: parent.width
                             height: 30
                             radius: Theme.cornerRadiusS

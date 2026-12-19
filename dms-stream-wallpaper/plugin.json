@@ -3,7 +3,7 @@
   "id": "streamWallpaper",
   "name": "Stream Wallpaper",
   "description": "Stream live videos, HLS/DASH, and YouTube/Twitch URLs as wallpapers via isolated mpvpaper with hybrid GPU safety",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "DeskPresent / Not-RK",
   "type": "composite",
   "capabilities": ["wallpaper", "daemon", "dankbar-widget", "control-center", "network"],

@@ -12,6 +12,7 @@ Item {
     property var popoutService: null
 
     // Persisted settings (loaded from PluginService)
+    property bool serviceEnabled: true
     property string targetScreen: "eDP-1"
     property string gpuMode: "intel"         // "intel" | "auto" | "nvidia"
     property int maxHeight: 1080
@@ -21,22 +22,26 @@ Item {
     property bool stopOnBattery: false
     property bool cacheLocally: false
     property bool autoMatugen: false
+    property bool syncLockFrame: true
+    property bool useDeskpresentDaemon: false
     property bool resumeOnStartup: false
     property string lastUrl: ""
 
     // Runtime state
-    property string statusText: "idle"       // "idle" | "resolving" | "playing" | "paused" | "error"
+    property string statusText: "idle"       // "idle" | "resolving" | "playing" | "paused" | "error" | "off"
     property string currentUrl: ""
     property string resolvedUrl: ""
     property string resolvedTitle: ""
     property string errorMessage: ""
     property string activeScreen: ""
     property string cachedPath: ""
+    property string lockFramePath: ""
     property bool isPaused: false
     property bool userPaused: false
     property bool systemPaused: false
     property bool suspendedForBattery: false
     property var historyList: []
+    property var storePresets: []
     property var savedWallpaperScreenPrefs: null
     property bool wallpaperPrefsHidden: false
     property int generation: 0
@@ -50,6 +55,7 @@ Item {
     }
 
     function publishState() {
+        PluginService.setGlobalVar(pluginId, "serviceEnabled", serviceEnabled);
         PluginService.setGlobalVar(pluginId, "status", statusText);
         PluginService.setGlobalVar(pluginId, "currentUrl", currentUrl);
         PluginService.setGlobalVar(pluginId, "resolvedTitle", resolvedTitle);
@@ -62,10 +68,12 @@ Item {
         PluginService.setGlobalVar(pluginId, "gpuMode", gpuMode);
         PluginService.setGlobalVar(pluginId, "targetScreen", targetScreen);
         PluginService.setGlobalVar(pluginId, "history", historyList);
+        PluginService.setGlobalVar(pluginId, "storePresets", storePresets);
     }
 
     function loadSettings() {
         if (!pluginService) return;
+        serviceEnabled = Boolean(pluginService.loadPluginData(pluginId, "serviceEnabled", true));
         targetScreen = pluginService.loadPluginData(pluginId, "targetScreen", "eDP-1") || "eDP-1";
         gpuMode = pluginService.loadPluginData(pluginId, "gpuMode", "intel") || "intel";
         maxHeight = Number(pluginService.loadPluginData(pluginId, "maxHeight", 1080)) || 1080;
@@ -75,6 +83,8 @@ Item {
         stopOnBattery = Boolean(pluginService.loadPluginData(pluginId, "stopOnBattery", false));
         cacheLocally = Boolean(pluginService.loadPluginData(pluginId, "cacheLocally", false));
         autoMatugen = Boolean(pluginService.loadPluginData(pluginId, "autoMatugen", false));
+        syncLockFrame = Boolean(pluginService.loadPluginData(pluginId, "syncLockFrame", true));
+        useDeskpresentDaemon = Boolean(pluginService.loadPluginData(pluginId, "useDeskpresentDaemon", false));
         resumeOnStartup = Boolean(pluginService.loadPluginData(pluginId, "resumeOnStartup", false));
         lastUrl = pluginService.loadPluginData(pluginId, "lastUrl", "") || "";
 
@@ -258,15 +268,64 @@ Item {
         publishState();
     }
 
-    function triggerMatugen(mediaUrl) {
-        if (!autoMatugen || !mediaUrl) return;
+    function forwardDeskpresentCmd(cmdLine) {
+        if (!useDeskpresentDaemon) return;
+        const sock = runtimeDir + "/deskpresent_daemon.sock";
+        Proc.runCommand("streamWallpaper-dp-bridge", [
+            "sh", "-c",
+            "[ -S \"$2\" ] && printf '%s\\n' \"$1\" | socat - UNIX-CONNECT:\"$2\" >/dev/null 2>&1 || true",
+            "_",
+            cmdLine,
+            sock
+        ], function() {}, 0);
+    }
+
+    function fetchStorePresets() {
+        const script =
+            "curl -fsSL --max-time 8 'https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/store/store.json' " +
+            "|| curl -fsSL --max-time 8 'https://raw.githubusercontent.com/Not-RK/livewall-win11/main/store/store.json' || true";
+        Proc.runCommand("streamWallpaper-store", ["sh", "-c", script], function(stdout, exitCode) {
+            if (exitCode !== 0 || !stdout || stdout.trim().length < 2) return;
+            try {
+                const parsed = JSON.parse(stdout);
+                if (Array.isArray(parsed)) {
+                    storePresets = parsed.slice(0, 12).map(function(it) {
+                        let u = it.mp4_url || it.video_url || "";
+                        const prefix = "https://github.com/Not-RK/livewall-win11/releases/download/wallpapers-v1/";
+                        const rawPrefix = "https://github.com/Not-RK/livewall-win11/raw/main/assets/wallpapers/";
+                        if (u.indexOf(prefix) === 0) {
+                            u = "https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/assets/wallpapers/" + u.slice(prefix.length);
+                        } else if (u.indexOf(rawPrefix) === 0) {
+                            u = "https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/assets/wallpapers/" + u.slice(rawPrefix.length);
+                        }
+                        return { title: it.title || it.id || "Wallpaper", url: u, category: it.category || "Curated" };
+                    }).filter(function(it) { return it.url.length > 0; });
+                    publishState();
+                }
+            } catch (e) {
+                // Keep existing presets on invalid JSON.
+            }
+        }, 0);
+    }
+
+    function captureLockAndMatugen(mediaUrl) {
+        if ((!syncLockFrame && !autoMatugen) || !mediaUrl) return;
+        const doMatugen = autoMatugen ? "1" : "0";
         const script =
             "dir=\"$HOME/.cache/dms-stream-wallpaper\"; " +
             "mkdir -p \"$dir\"; " +
-            "frame=\"$dir/matugen_frame.jpg\"; " +
-            "ffmpeg -y -loglevel error -ss 1 -i \"$1\" -frames:v 1 \"$frame\" && " +
-            "dms matugen queue --kind image --value \"$frame\" >/dev/null 2>&1 || true";
-        Proc.runCommand("streamWallpaper-matugen", ["sh", "-c", script, "_", mediaUrl], function() {}, 0);
+            "frame=\"$dir/lock_frame.jpg\"; " +
+            "ffmpeg -y -loglevel error -ss 1 -i \"$1\" -vframes 1 -update 1 \"$frame\" || exit 0; " +
+            "if [ \"$2\" = \"1\" ]; then " +
+            "  dms matugen queue --kind image --value \"$frame\" >/dev/null 2>&1 || true; " +
+            "fi; " +
+            "echo \"$frame\"";
+        Proc.runCommand("streamWallpaper-frame", ["sh", "-c", script, "_", mediaUrl, doMatugen], function(stdout) {
+            const p = (stdout || "").trim().split("\n").pop().trim();
+            if (p.length > 0) {
+                lockFramePath = p;
+            }
+        }, 0);
     }
 
     function launchMpvpaper(mediaUrl, audioUrl, myGen) {
@@ -308,8 +367,8 @@ Item {
             errorMessage = "";
             publishState();
 
-            if (autoMatugen) {
-                triggerMatugen(mediaUrl);
+            if (syncLockFrame || autoMatugen) {
+                captureLockAndMatugen(mediaUrl);
             }
             if (isPaused) {
                 pauseSyncTimer.restart();
@@ -361,6 +420,12 @@ Item {
         const url = (rawUrl || "").trim();
         if (!url) {
             return "error: empty url";
+        }
+        if (!serviceEnabled) {
+            serviceEnabled = true;
+            if (pluginService) {
+                pluginService.savePluginData(pluginId, "serviceEnabled", true);
+            }
         }
         if (stopOnBattery && isOnBattery()) {
             suspendedForBattery = true;
@@ -454,10 +519,28 @@ Item {
         }
         isPaused = false;
         userPaused = false;
-        statusText = "idle";
+        statusText = serviceEnabled ? "idle" : "off";
         errorMessage = "";
         publishState();
         return "stopped";
+    }
+
+    function setServiceEnabled(enabled) {
+        const next = Boolean(enabled);
+        serviceEnabled = next;
+        if (pluginService) {
+            pluginService.savePluginData(pluginId, "serviceEnabled", next);
+        }
+        forwardDeskpresentCmd(next ? "service_on" : "service_off");
+        if (!next) {
+            return stopStream(false);
+        }
+        if (lastUrl.length > 0) {
+            return playUrl(lastUrl);
+        }
+        statusText = "idle";
+        publishState();
+        return "on";
     }
 
     Process {
@@ -514,7 +597,12 @@ Item {
             const prevScreen = targetScreen;
             const prevMuted = muted;
             const prevVol = volume;
+            const prevEnabled = serviceEnabled;
             loadSettings();
+            if (prevEnabled !== serviceEnabled) {
+                setServiceEnabled(serviceEnabled);
+                return;
+            }
             if (statusText === "playing" || statusText === "paused") {
                 if (prevMuted !== muted) {
                     sendIpc(JSON.stringify({ command: ["set_property", "mute", muted] }));
@@ -531,7 +619,17 @@ Item {
 
     Connections {
         target: IdleService
-        function onIsShellLockedChanged() { syncPlaybackPauseState(); }
+        function onIsShellLockedChanged() {
+            syncPlaybackPauseState();
+            if (syncLockFrame && lockFramePath.length > 0) {
+                if (IdleService.isShellLocked) {
+                    restoreDmsWallpaperPrefs();
+                    SessionData.setWallpaper(lockFramePath);
+                } else if (statusText === "playing" || statusText === "paused") {
+                    hideDmsWallpaperForScreen(activeScreen || targetScreen || "eDP-1");
+                }
+            }
+        }
         function onMonitorsOffChanged() { syncPlaybackPauseState(); }
     }
 
@@ -583,6 +681,7 @@ Item {
 
         function status(): string {
             return JSON.stringify({
+                serviceEnabled: root.serviceEnabled,
                 status: root.statusText,
                 url: root.currentUrl,
                 title: root.resolvedTitle,
@@ -594,10 +693,19 @@ Item {
                 error: root.errorMessage
             });
         }
+
+        function setServiceEnabled(enabled: bool): string {
+            return root.setServiceEnabled(enabled);
+        }
+
+        function toggleService(): string {
+            return root.setServiceEnabled(!root.serviceEnabled);
+        }
     }
 
     Component.onCompleted: {
         loadSettings();
+        fetchStorePresets();
         Proc.runCommand("streamWallpaper-runtime-dir", [
             "sh", "-c", "printf '%s' \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\""
         ], function(stdout) {
@@ -607,6 +715,11 @@ Item {
             }
             killStaleMpvpaper(function() {
                 loadSettings();
+                if (!serviceEnabled) {
+                    statusText = "off";
+                    publishState();
+                    return;
+                }
                 if (resumeOnStartup && lastUrl.length > 0) {
                     playUrl(lastUrl);
                 }

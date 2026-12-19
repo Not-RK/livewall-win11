@@ -80,6 +80,7 @@ jobs:
             assets/icon.png
             build.rs
             Cargo.toml
+            dms-stream-wallpaper
             installer/linux
             src
             store/store.json
@@ -114,3 +115,14 @@ jobs:
         with:
           name: DeskPresent-Linux-x86_64
           path: dist/DeskPresent-Linux-x86_64.tar.gz
+
+      - name: Package & Upload Dux Plugin ZIP
+        run: |
+          python3 -m json.tool dms-stream-wallpaper/plugin.json >/dev/null
+          zip -j dist/streamWallpaper-dms-plugin.zip dms-stream-wallpaper/*
+
+      - name: Upload Dux Plugin ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamWallpaper-dms-plugin
+          path: dist/streamWallpaper-dms-plugin.zip

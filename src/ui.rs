@@ -1807,8 +1807,12 @@ impl DeskPresentApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let sw = (ui.available_width() - 92.0).clamp(160.0, 420.0);
-                    ui.add(egui::TextEdit::singleline(&mut self.search_query).desired_width(sw).hint_text("Search wallpapers..."));
-                    if ui.add_enabled(!self.online_busy, egui::Button::new(RichText::new("Search").color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(80.0, 26.0)).rounding(8.0)).clicked() {
+                    let sr = ui.add(egui::TextEdit::singleline(&mut self.search_query).desired_width(sw).hint_text("Search wallpapers..."));
+                    let hit_enter = sr.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (hit_enter
+                        || ui.add_enabled(!self.online_busy, egui::Button::new(RichText::new("Search").color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(80.0, 26.0)).rounding(8.0)).clicked())
+                        && !self.online_busy
+                    {
                         self.start_online_search();
                     }
                 });
