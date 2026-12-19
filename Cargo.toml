@@ -1,8 +1,8 @@
 [package]
 name = "deskpresent"
-version = "0.7.3"
+version = "0.8.0"
 edition = "2021"
-description = "Lightweight Windows 11 Native-like Live Video Wallpaper"
+description = "Lightweight Windows 11 & Linux Live Video Wallpaper"
 
 [[bin]]
 name = "DeskPresent"
@@ -15,6 +15,8 @@ rfd = "0.15"
 eframe = "0.29"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ureq = { version = "2.10", features = ["json"] }
+
+[target.'cfg(windows)'.dependencies]
 windows-core = "0.58"
 windows = { version = "0.58", features = [
     "implement",
@@ -44,7 +46,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
 
 [profile.release]

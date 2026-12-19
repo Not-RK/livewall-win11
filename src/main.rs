@@ -1,46 +1,51 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod autopause;
 mod config;
 mod desktop;
 mod ffmpeg;
+#[cfg(windows)]
 mod media;
 mod mpv;
 mod online;
+#[cfg(windows)]
 mod shader;
 mod ui;
 mod updater;
 mod youtube;
 
-use config::{set_startup, AppConfig};
-use ffmpeg::WM_CACHE_READY;
-use media::NativeMediaPlayer;
-use mpv::MpvPlayer;
-use std::cell::RefCell;
-use std::process::{Child, Command};
-use ui::{
-    WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SEEK, WM_UI_SET_AUDIO,
-    WM_UI_SET_GRADE, WM_UI_SET_SPEED,
-};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{
-    GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
-    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-    PROCESS_POWER_THROTTLING_STATE,
-};
-use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage,
-    IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_OVERLAPPEDWINDOW,
-};
+#[cfg(windows)]
+mod win_app {
+    use super::config::{set_startup, AppConfig};
+    use super::ffmpeg::WM_CACHE_READY;
+    use super::media::NativeMediaPlayer;
+    use super::mpv::MpvPlayer;
+    use super::ui::{
+        WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SEEK,
+        WM_UI_SET_AUDIO, WM_UI_SET_GRADE, WM_UI_SET_SPEED,
+    };
+    use super::{autopause, config, desktop, ffmpeg, shader, ui, youtube};
+    use std::cell::RefCell;
+    use std::process::{Child, Command};
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE,
+    };
+    use windows::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+        DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW,
+        PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
+        TrackPopupMenu, TranslateMessage, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+        MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WINDOW_EX_STYLE, WM_COMMAND,
+        WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    };
 
 const WM_TRAYICON: u32 = 0x8000 + 1;
 const WM_STREAM_READY: u32 = 0x8000 + 3;
@@ -328,7 +333,7 @@ fn apply_wallpaper_path(tray_hwnd: HWND, path_str: String) {
     });
 }
 
-fn main() {
+pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--ui") {
         ui::run_ui();
@@ -766,4 +771,359 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         }
         _ => {}
     }
+}
+} // mod win_app
+
+#[cfg(not(windows))]
+mod linux_app {
+    use super::config::{app_data_dir, daemon_sock_path, AppConfig};
+    use super::mpv::MpvPlayer;
+    use super::ui::{
+        WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SEEK,
+        WM_UI_SET_AUDIO, WM_UI_SET_GRADE, WM_UI_SET_SPEED,
+    };
+    use super::{autopause, desktop, ffmpeg, ui, youtube};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc::{self, Sender};
+    use std::time::Duration;
+
+    enum DaemonMsg {
+        Line(String),
+        StreamReady(String, String),
+        GifReady(String, String),
+    }
+
+    struct LinuxSlot {
+        player: MpvPlayer,
+        source_path: Option<String>,
+    }
+
+    struct LinuxState {
+        config: AppConfig,
+        slots: Vec<LinuxSlot>,
+        was_auto_paused: bool,
+    }
+
+    fn stop_all(st: &mut LinuxState) {
+        for slot in &mut st.slots {
+            slot.player.stop();
+        }
+        st.slots.clear();
+    }
+
+    fn start_source_for_slot(
+        slot: &mut LinuxSlot,
+        orig_path: &str,
+        cfg: &AppConfig,
+        tx: &Sender<DaemonMsg>,
+    ) {
+        if youtube::is_ytdlp_url(orig_path) {
+            let yt_url = orig_path.to_string();
+            let with_audio = cfg.yt_stream_audio;
+            let cookies = cfg.ytdlp_cookies_browser.clone();
+            let tx_c = tx.clone();
+            std::thread::spawn(move || {
+                if let Ok(stream) = youtube::resolve_stream_url(&yt_url, with_audio, &cookies) {
+                    let _ = tx_c.send(DaemonMsg::StreamReady(yt_url, stream));
+                }
+            });
+            return;
+        }
+
+        let cached = ffmpeg::get_cached_path(orig_path);
+        if cached.exists() {
+            slot.player.start(
+                &cached.to_string_lossy(),
+                cfg.playback_speed,
+                true,
+                0.0,
+                cfg.grade_brightness,
+                cfg.grade_contrast,
+                cfg.grade_saturation,
+            );
+        } else if orig_path.to_lowercase().ends_with(".gif") {
+            let gif_path = orig_path.to_string();
+            let tx_c = tx.clone();
+            std::thread::spawn(move || {
+                if let Some(mp4) = ffmpeg::convert_gif_to_mp4(&gif_path) {
+                    let _ = tx_c.send(DaemonMsg::GifReady(gif_path, mp4));
+                }
+            });
+        } else {
+            slot.player.start(
+                orig_path,
+                cfg.playback_speed,
+                true,
+                0.0,
+                cfg.grade_brightness,
+                cfg.grade_contrast,
+                cfg.grade_saturation,
+            );
+        }
+    }
+
+    fn apply_active_mode(st: &mut LinuxState, tx: &Sender<DaemonMsg>) {
+        stop_all(st);
+        if st.config.per_monitor {
+            for mon in desktop::enumerate_monitors() {
+                let path_opt = st
+                    .config
+                    .monitor_wallpapers
+                    .get(&mon.name)
+                    .cloned()
+                    .or_else(|| st.config.wallpaper_path.clone());
+                let mut slot = LinuxSlot {
+                    player: MpvPlayer::new(mon.name),
+                    source_path: path_opt.clone(),
+                };
+                if let Some(ref orig_path) = path_opt {
+                    start_source_for_slot(&mut slot, orig_path, &st.config, tx);
+                }
+                st.slots.push(slot);
+            }
+        } else {
+            let path_opt = st.config.wallpaper_path.clone();
+            let mut slot = LinuxSlot {
+                player: MpvPlayer::new(String::new()),
+                source_path: path_opt.clone(),
+            };
+            if let Some(ref orig_path) = path_opt {
+                start_source_for_slot(&mut slot, orig_path, &st.config, tx);
+            }
+            st.slots.push(slot);
+        }
+    }
+
+    fn run_daemon() {
+        let sock = daemon_sock_path();
+        let _ = std::fs::remove_file(&sock);
+        let listener = match UnixListener::bind(&sock) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("Failed to bind daemon socket {sock}: {e}");
+                return;
+            }
+        };
+
+        let (tx, rx) = mpsc::channel::<DaemonMsg>();
+        let tx_sock = tx.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let reader = BufReader::new(stream);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim().to_string();
+                    if !trimmed.is_empty() {
+                        let _ = tx_sock.send(DaemonMsg::Line(trimmed));
+                    }
+                }
+            }
+        });
+
+        let mut st = LinuxState {
+            config: AppConfig::load(),
+            slots: Vec::new(),
+            was_auto_paused: false,
+        };
+        apply_active_mode(&mut st, &tx);
+
+        loop {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(DaemonMsg::Line(line)) => {
+                    let mut parts = line.splitn(2, ' ');
+                    let head = parts.next().unwrap_or("");
+                    let arg = parts.next().unwrap_or("").trim();
+
+                    if head.eq_ignore_ascii_case("quit") || head.eq_ignore_ascii_case("stop_daemon") {
+                        stop_all(&mut st);
+                        break;
+                    } else if head.eq_ignore_ascii_case("stop") {
+                        stop_all(&mut st);
+                    } else if head.eq_ignore_ascii_case("play_pause") {
+                        for slot in &mut st.slots {
+                            slot.player.toggle_pause();
+                        }
+                    } else if head.eq_ignore_ascii_case("reload") {
+                        st.config = AppConfig::load();
+                    } else if head.eq_ignore_ascii_case("apply") {
+                        if !arg.is_empty() {
+                            st.config.wallpaper_path = Some(arg.to_string());
+                            st.config.add_recent(arg);
+                            st.config.save();
+                        } else {
+                            st.config = AppConfig::load();
+                        }
+                        apply_active_mode(&mut st, &tx);
+                    } else if let Ok(msg_id) = head.parse::<u32>() {
+                        let wparam = arg.parse::<usize>().unwrap_or(0);
+                        match msg_id {
+                            WM_UI_PLAY_PAUSE => {
+                                for slot in &mut st.slots {
+                                    slot.player.toggle_pause();
+                                }
+                            }
+                            WM_UI_RELOAD_CONFIG => {
+                                st.config = AppConfig::load();
+                            }
+                            WM_UI_APPLY_WALLPAPER => {
+                                st.config = AppConfig::load();
+                                apply_active_mode(&mut st, &tx);
+                            }
+                            WM_UI_SET_SPEED => {
+                                st.config = AppConfig::load();
+                                let spd = st.config.playback_speed;
+                                for slot in &mut st.slots {
+                                    slot.player.set_playback_speed(spd);
+                                }
+                            }
+                            WM_UI_SET_GRADE => {
+                                st.config = AppConfig::load();
+                                let (b, c, s) = (
+                                    st.config.grade_brightness,
+                                    st.config.grade_contrast,
+                                    st.config.grade_saturation,
+                                );
+                                for slot in &st.slots {
+                                    slot.player.set_color_grade(b, c, s);
+                                }
+                            }
+                            WM_UI_SEEK => {
+                                let secs = (wparam as f64) / 10.0;
+                                for slot in &st.slots {
+                                    slot.player.seek_to(secs);
+                                }
+                            }
+                            WM_UI_SET_AUDIO => {
+                                st.config = AppConfig::load();
+                                let muted = !st.config.yt_stream_audio;
+                                let vol = st.config.yt_stream_volume;
+                                for slot in &mut st.slots {
+                                    if slot
+                                        .source_path
+                                        .as_deref()
+                                        .map(youtube::is_ytdlp_url)
+                                        .unwrap_or(false)
+                                    {
+                                        slot.player.set_audio(muted, vol);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(DaemonMsg::StreamReady(yt_url, stream_url)) => {
+                    let muted = !st.config.yt_stream_audio;
+                    let vol = st.config.yt_stream_volume;
+                    for slot in &mut st.slots {
+                        if slot.source_path.as_deref() == Some(yt_url.as_str()) {
+                            slot.player.start(
+                                &stream_url,
+                                st.config.playback_speed,
+                                muted,
+                                vol,
+                                st.config.grade_brightness,
+                                st.config.grade_contrast,
+                                st.config.grade_saturation,
+                            );
+                        }
+                    }
+                }
+                Ok(DaemonMsg::GifReady(gif_path, mp4_path)) => {
+                    for slot in &mut st.slots {
+                        if slot.source_path.as_deref() == Some(gif_path.as_str()) {
+                            slot.player.start(
+                                &mp4_path,
+                                st.config.playback_speed,
+                                true,
+                                0.0,
+                                st.config.grade_brightness,
+                                st.config.grade_contrast,
+                                st.config.grade_saturation,
+                            );
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+
+            if let Some(slot) = st.slots.first() {
+                if slot
+                    .source_path
+                    .as_deref()
+                    .map(youtube::is_ytdlp_url)
+                    .unwrap_or(false)
+                {
+                    let (cur, dur, paused) = slot.player.get_position();
+                    let state_path = app_data_dir().join("playback_state.json");
+                    let json = format!("{{\"cur\":{cur:.2},\"dur\":{dur:.2},\"paused\":{paused}}}");
+                    let _ = std::fs::write(state_path, json);
+                }
+            }
+
+            let should_pause = autopause::should_auto_pause_linux(
+                st.config.auto_pause_fullscreen,
+                st.config.auto_pause_battery,
+            );
+            if should_pause && !st.was_auto_paused {
+                for slot in &mut st.slots {
+                    slot.player.set_paused(true);
+                }
+                st.was_auto_paused = true;
+            } else if !should_pause && st.was_auto_paused {
+                for slot in &mut st.slots {
+                    slot.player.set_paused(false);
+                }
+                st.was_auto_paused = false;
+            }
+        }
+
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    pub fn run() {
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|a| a == "--daemon") {
+            run_daemon();
+            return;
+        }
+        if args.iter().any(|a| a == "--quit") {
+            if let Ok(mut s) = UnixStream::connect(daemon_sock_path()) {
+                let _ = s.write_all(b"quit\n");
+            }
+            return;
+        }
+        if args.iter().any(|a| a == "--ui") {
+            ui::run_ui();
+            return;
+        }
+
+        // Default GUI launch: ensure background daemon is up, then open dashboard on main thread.
+        if UnixStream::connect(daemon_sock_path()).is_err() {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = Command::new(exe)
+                    .arg("--daemon")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                for _ in 0..10 {
+                    std::thread::sleep(Duration::from_millis(80));
+                    if UnixStream::connect(daemon_sock_path()).is_ok() {
+                        break;
+                    }
+                }
+            }
+        }
+        ui::run_ui();
+    }
+}
+
+fn main() {
+    #[cfg(windows)]
+    win_app::run();
+    #[cfg(not(windows))]
+    linux_app::run();
 }

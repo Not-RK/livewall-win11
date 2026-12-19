@@ -3,15 +3,28 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+#[cfg(windows)]
 const IDLE_PRIORITY_CLASS: u32 = 0x00000040;
 pub const WM_CACHE_READY: u32 = 0x8000 + 2;
+
+#[cfg(windows)]
+fn bg_cmd(cmd: &mut Command) -> &mut Command {
+    cmd.creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
+}
+
+#[cfg(not(windows))]
+fn bg_cmd(cmd: &mut Command) -> &mut Command {
+    cmd
+}
 
 static THUMB_QUEUE: OnceLock<mpsc::Sender<(String, PathBuf)>> = OnceLock::new();
 
@@ -95,8 +108,8 @@ fn enqueue_thumb_job(source: String, dest: PathBuf) {
                 let ffmpeg_bin = find_tool("ffmpeg");
                 let tmp = thumb.with_extension("tmp.jpg");
                 let tmp_str = tmp.to_string_lossy().into_owned();
-                let status = Command::new(&ffmpeg_bin)
-                    .args([
+                let mut cmd = Command::new(&ffmpeg_bin);
+                cmd.args([
                         "-y",
                         "-threads",
                         "2",
@@ -111,9 +124,8 @@ fn enqueue_thumb_job(source: String, dest: PathBuf) {
                         "-q:v",
                         "5",
                         &tmp_str,
-                    ])
-                    .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
-                    .status();
+                    ]);
+                let status = bg_cmd(&mut cmd).status();
                 if matches!(status, Ok(s) if s.success()) && tmp.exists() {
                     let _ = fs::rename(&tmp, &thumb);
                 } else {
@@ -142,8 +154,8 @@ pub fn convert_gif_to_mp4(gif_path: &str) -> Option<String> {
     let ffmpeg_bin = find_tool("ffmpeg");
     let tmp = out.with_extension("tmp.mp4");
     let tmp_str = tmp.to_string_lossy().into_owned();
-    let status = Command::new(&ffmpeg_bin)
-        .args([
+    let mut cmd = Command::new(&ffmpeg_bin);
+    cmd.args([
             "-y",
             "-threads",
             "2",
@@ -163,9 +175,8 @@ pub fn convert_gif_to_mp4(gif_path: &str) -> Option<String> {
             "19",
             "-an",
             &tmp_str,
-        ])
-        .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
-        .status();
+        ]);
+    let status = bg_cmd(&mut cmd).status();
 
     if matches!(status, Ok(s) if s.success()) && tmp.exists() && fs::rename(&tmp, &out).is_ok() {
         Some(out.to_string_lossy().into_owned())
@@ -180,8 +191,8 @@ pub fn probe_video_height(input_path: &str) -> Option<u32> {
         return None;
     }
     let ffprobe_bin = find_tool("ffprobe");
-    let output = Command::new(&ffprobe_bin)
-        .args([
+    let mut cmd = Command::new(&ffprobe_bin);
+    cmd.args([
             "-v",
             "error",
             "-select_streams",
@@ -191,10 +202,8 @@ pub fn probe_video_height(input_path: &str) -> Option<u32> {
             "-of",
             "csv=p=0",
             input_path,
-        ])
-        .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
-        .output()
-        .ok()?;
+        ]);
+    let output = bg_cmd(&mut cmd).output().ok()?;
 
     if !output.status.success() {
         return None;
@@ -208,8 +217,8 @@ pub fn probe_video_height(input_path: &str) -> Option<u32> {
 
 fn probe_video_fps(input_path: &str) -> Option<f64> {
     let ffprobe_bin = find_tool("ffprobe");
-    let output = Command::new(&ffprobe_bin)
-        .args([
+    let mut cmd = Command::new(&ffprobe_bin);
+    cmd.args([
             "-v",
             "error",
             "-select_streams",
@@ -219,10 +228,8 @@ fn probe_video_fps(input_path: &str) -> Option<f64> {
             "-of",
             "csv=p=0",
             input_path,
-        ])
-        .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
-        .output()
-        .ok()?;
+        ]);
+    let output = bg_cmd(&mut cmd).output().ok()?;
     let txt = String::from_utf8_lossy(&output.stdout);
     let txt = txt.trim();
     if let Some((num, den)) = txt.split_once('/') {
@@ -237,8 +244,8 @@ fn probe_video_fps(input_path: &str) -> Option<f64> {
 
 fn probe_duration_us(input_path: &str) -> Option<u64> {
     let ffprobe_bin = find_tool("ffprobe");
-    let output = Command::new(&ffprobe_bin)
-        .args([
+    let mut cmd = Command::new(&ffprobe_bin);
+    cmd.args([
             "-v",
             "error",
             "-show_entries",
@@ -246,10 +253,8 @@ fn probe_duration_us(input_path: &str) -> Option<u64> {
             "-of",
             "csv=p=0",
             input_path,
-        ])
-        .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
-        .output()
-        .ok()?;
+        ]);
+    let output = bg_cmd(&mut cmd).output().ok()?;
 
     let secs: f64 = String::from_utf8_lossy(&output.stdout).trim().parse().ok()?;
     if secs > 0.0 {
@@ -332,8 +337,8 @@ fn run_ffmpeg_with_progress(
         let tmp_file = out_file.with_extension("tmp.mp4");
         let tmp_str = tmp_file.to_string_lossy().into_owned();
 
-        let mut child = match Command::new(&ffmpeg_bin)
-            .args([
+        let mut cmd = Command::new(&ffmpeg_bin);
+        cmd.args([
                 "-y",
                 "-threads",
                 "2",
@@ -366,9 +371,8 @@ fn run_ffmpeg_with_progress(
                 &tmp_str,
             ])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
-            .spawn()
+            .stderr(Stdio::null());
+        let mut child = match bg_cmd(&mut cmd).spawn()
         {
             Ok(c) => c,
             Err(e) => {

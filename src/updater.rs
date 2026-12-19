@@ -9,6 +9,10 @@ const LATEST_RELEASE_WEB: &str =
     "https://github.com/Not-RK/livewall-win11/releases/latest";
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Not-RK/livewall-win11/releases/latest";
+#[cfg(windows)]
+const UPDATE_ASSET_NAME: &str = "DeskPresent-Setup.exe";
+#[cfg(not(windows))]
+const UPDATE_ASSET_NAME: &str = "DeskPresent-Linux-x86_64.tar.gz";
 
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
@@ -55,7 +59,7 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
                         return Ok(Some(UpdateInfo {
                             version: tag.to_string(),
                             setup_url: format!(
-                                "https://github.com/Not-RK/livewall-win11/releases/download/{tag}/DeskPresent-Setup.exe"
+                                "https://github.com/Not-RK/livewall-win11/releases/download/{tag}/{UPDATE_ASSET_NAME}"
                             ),
                         }));
                     }
@@ -86,7 +90,7 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         if let Some(asset) = rel
             .assets
             .into_iter()
-            .find(|a| a.name.eq_ignore_ascii_case("DeskPresent-Setup.exe"))
+            .find(|a| a.name.eq_ignore_ascii_case(UPDATE_ASSET_NAME))
         {
             return Ok(Some(UpdateInfo {
                 version: rel.tag_name,
@@ -109,16 +113,26 @@ pub fn download_and_install_update(setup_url: &str) -> Result<(), String> {
         .call()
         .map_err(|e| format!("Download update failed: {e}"))?;
 
+    #[cfg(windows)]
     let dest = std::env::temp_dir().join("DeskPresent-Setup-Update.exe");
-    let mut file = File::create(&dest).map_err(|e| format!("Create temp file failed: {e}"))?;
+    #[cfg(not(windows))]
+    let dest = crate::config::downloads_dir().join("DeskPresent-Linux-x86_64.tar.gz");
+    let mut file = File::create(&dest).map_err(|e| format!("Create update file failed: {e}"))?;
     let mut reader = resp.into_reader();
     io::copy(&mut reader, &mut file).map_err(|e| format!("Write update failed: {e}"))?;
     drop(file);
 
-    Command::new(&dest)
-        .arg("/SILENT")
-        .spawn()
-        .map_err(|e| format!("Launch installer failed: {e}"))?;
+    #[cfg(windows)]
+    {
+        Command::new(&dest)
+            .arg("/SILENT")
+            .spawn()
+            .map_err(|e| format!("Launch installer failed: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("xdg-open").arg(crate::config::downloads_dir()).spawn();
+    }
 
     Ok(())
 }

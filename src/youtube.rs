@@ -2,15 +2,43 @@ use crate::config::{app_data_dir, downloads_dir, find_tool};
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{self, Write};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+#[cfg(windows)]
 const IDLE_PRIORITY_CLASS: u32 = 0x00000040;
 pub const MAX_DIRECT_DURATION_SECS: f64 = 45.0;
 pub const DEFAULT_LOOP_LEN_SECS: f64 = 25.0;
+
+#[cfg(windows)]
+fn bg_cmd(cmd: &mut Command, low_prio: bool) -> &mut Command {
+    let flags = if low_prio {
+        CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS
+    } else {
+        CREATE_NO_WINDOW
+    };
+    cmd.creation_flags(flags)
+}
+
+#[cfg(not(windows))]
+fn bg_cmd(cmd: &mut Command, _low_prio: bool) -> &mut Command {
+    cmd
+}
+
+#[cfg(windows)]
+const YTDLP_BIN_NAME: &str = "yt-dlp.exe";
+#[cfg(not(windows))]
+const YTDLP_BIN_NAME: &str = "yt-dlp";
+
+#[cfg(windows)]
+const YTDLP_DL_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+#[cfg(not(windows))]
+const YTDLP_DL_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
 
 #[derive(Debug, Clone)]
 pub struct YoutubeMeta {
@@ -40,7 +68,7 @@ fn tools_dir() -> PathBuf {
 }
 
 pub fn find_ytdlp() -> Option<String> {
-    let local = tools_dir().join("yt-dlp.exe");
+    let local = tools_dir().join(YTDLP_BIN_NAME);
     if local.exists() {
         return Some(local.to_string_lossy().into_owned());
     }
@@ -48,9 +76,9 @@ pub fn find_ytdlp() -> Option<String> {
     if resolved != "yt-dlp" && Path::new(&resolved).exists() {
         return Some(resolved);
     }
-    if Command::new("yt-dlp")
-        .arg("--version")
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut cmd = Command::new("yt-dlp");
+    cmd.arg("--version");
+    if bg_cmd(&mut cmd, false)
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -61,30 +89,35 @@ pub fn find_ytdlp() -> Option<String> {
 }
 
 pub fn update_ytdlp() -> Result<String, String> {
-    let dest = tools_dir().join("yt-dlp.exe");
-    let tmp = tools_dir().join("yt-dlp.tmp.exe");
+    let dest = tools_dir().join(YTDLP_BIN_NAME);
+    let tmp = tools_dir().join(format!("{YTDLP_BIN_NAME}.tmp"));
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(60))
-        .user_agent("DeskPresent/0.7")
+        .user_agent("DeskPresent/0.8")
         .build();
 
     let resp = agent
-        .get("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe")
+        .get(YTDLP_DL_URL)
         .call()
-        .map_err(|e| format!("Failed to download yt-dlp.exe: {e}"))?;
+        .map_err(|e| format!("Failed to download {YTDLP_BIN_NAME}: {e}"))?;
 
     let mut reader = resp.into_reader();
     let mut file = File::create(&tmp).map_err(|e| format!("yt-dlp file error: {e}"))?;
     io::copy(&mut reader, &mut file).map_err(|e| format!("yt-dlp write error: {e}"))?;
     let _ = file.flush();
     drop(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+    }
     let _ = fs::remove_file(&dest);
     fs::rename(&tmp, &dest).map_err(|e| format!("yt-dlp rename error: {e}"))?;
 
-    let ver = Command::new(&dest)
-        .arg("--version")
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut cmd = Command::new(&dest);
+    cmd.arg("--version");
+    let ver = bg_cmd(&mut cmd, false)
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -98,7 +131,7 @@ pub fn ensure_ytdlp() -> Result<String, String> {
         return Ok(p);
     }
     let _ = update_ytdlp()?;
-    Ok(tools_dir().join("yt-dlp.exe").to_string_lossy().into_owned())
+    Ok(tools_dir().join(YTDLP_BIN_NAME).to_string_lossy().into_owned())
 }
 
 pub fn fetch_youtube_info(url: &str, cookies_browser: &str) -> Result<YoutubeMeta, String> {
@@ -114,9 +147,9 @@ pub fn fetch_youtube_info(url: &str, cookies_browser: &str) -> Result<YoutubeMet
         args.push(cookies_browser.trim().to_string());
     }
     args.push(url.trim().to_string());
-    let output = Command::new(&ytdlp)
-        .args(&args)
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut cmd = Command::new(&ytdlp);
+    cmd.args(&args);
+    let output = bg_cmd(&mut cmd, false)
         .output()
         .map_err(|e| format!("yt-dlp launch failed: {e}"))?;
 
@@ -227,9 +260,9 @@ pub fn download_youtube_segment(
     }
     args.push(url.trim().to_string());
 
-    let out = Command::new(&ytdlp)
-        .args(&args)
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut cmd = Command::new(&ytdlp);
+    cmd.args(&args);
+    let out = bg_cmd(&mut cmd, false)
         .output()
         .map_err(|e| format!("yt-dlp run failed: {e}"))?;
 
@@ -243,8 +276,8 @@ pub fn download_youtube_segment(
     if compress {
         let comp_tmp = downloads_dir().join(format!("{base}.yt_opt.mp4"));
         let comp_str = comp_tmp.to_string_lossy().into_owned();
-        let status = Command::new(&ffmpeg_bin)
-            .args([
+        let mut fcmd = Command::new(&ffmpeg_bin);
+        fcmd.args([
                 "-y",
                 "-threads",
                 "2",
@@ -272,9 +305,8 @@ pub fn download_youtube_segment(
                 "-movflags",
                 "+faststart",
                 &comp_str,
-            ])
-            .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
-            .status();
+            ]);
+        let status = bg_cmd(&mut fcmd, true).status();
 
         let _ = fs::remove_file(&raw_tmp);
         if matches!(status, Ok(s) if s.success()) && comp_tmp.exists() {
@@ -314,9 +346,9 @@ pub fn resolve_stream_url(
         args.push(cookies_browser.trim().to_string());
     }
     args.push(url.trim().to_string());
-    let out = Command::new(&ytdlp)
-        .args(&args)
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut cmd = Command::new(&ytdlp);
+    cmd.args(&args);
+    let out = bg_cmd(&mut cmd, false)
         .output()
         .map_err(|e| format!("yt-dlp stream failed: {e}"))?;
 

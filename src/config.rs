@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
     KEY_SET_VALUE, REG_SZ,
@@ -87,10 +89,19 @@ fn default_vol() -> f32 {
 }
 
 pub fn app_data_dir() -> PathBuf {
+    #[cfg(windows)]
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(windows)]
     let dir = base.join("DeskPresent");
+    #[cfg(not(windows))]
+    let dir = base.join("deskpresent");
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -203,7 +214,11 @@ fn scan_dir_into(dir: &Path, list: &mut Vec<String>) -> usize {
 
 /// Looks for a tool in `<exe_dir>\tools\<name>.exe` first, then `<exe_dir>\<name>.exe`, then falls back to `PATH`.
 pub fn find_tool(name: &str) -> String {
+    #[cfg(windows)]
     let exe_name = format!("{name}.exe");
+    #[cfg(not(windows))]
+    let exe_name = name.to_string();
+
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(dir) = exe_path.parent() {
             let in_tools = dir.join("tools").join(&exe_name);
@@ -216,12 +231,22 @@ pub fn find_tool(name: &str) -> String {
             }
         }
     }
+    #[cfg(not(windows))]
+    {
+        for prefix in ["/usr/local/bin", "/usr/bin"] {
+            let sys_bin = Path::new(prefix).join(&exe_name);
+            if sys_bin.exists() {
+                return sys_bin.to_string_lossy().into_owned();
+            }
+        }
+    }
     if Path::new(&exe_name).exists() {
         return exe_name;
     }
     name.to_string()
 }
 
+#[cfg(windows)]
 pub fn set_startup(enable: bool) {
     let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
         .encode_utf16()
@@ -260,5 +285,33 @@ pub fn set_startup(enable: bool) {
             }
             let _ = RegCloseKey(hkey);
         }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn daemon_sock_path() -> String {
+    let base = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
+    format!("{base}/deskpresent_daemon.sock")
+}
+
+#[cfg(not(windows))]
+pub fn set_startup(enable: bool) {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    let Some(cfg_dir) = base else { return };
+    let autostart_dir = cfg_dir.join("autostart");
+    let desktop_file = autostart_dir.join("deskpresent.desktop");
+    if enable {
+        let _ = fs::create_dir_all(&autostart_dir);
+        if let Ok(exe) = std::env::current_exe() {
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=DeskPresent\nExec=\"{}\" --daemon\nX-GNOME-Autostart-enabled=true\n",
+                exe.to_string_lossy()
+            );
+            let _ = fs::write(desktop_file, content);
+        }
+    } else {
+        let _ = fs::remove_file(desktop_file);
     }
 }

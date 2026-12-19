@@ -1,4 +1,4 @@
-name: Build DeskPresent (Windows 11)
+name: Build DeskPresent (Windows & Linux)
 
 on:
   push:
@@ -58,3 +58,45 @@ jobs:
         with:
           name: DeskPresent-Setup
           path: dist\DeskPresent-Setup.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github
+            assets/icon.png
+            build.rs
+            Cargo.toml
+            src
+            store/store.json
+
+      - name: Install Linux GUI & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev pkg-config
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Linux release binary
+        run: cargo build --release
+
+      - name: Package Linux tar.gz
+        run: |
+          mkdir -p dist/deskpresent-linux
+          cp target/release/DeskPresent dist/deskpresent-linux/DeskPresent
+          cp assets/icon.png dist/deskpresent-linux/icon.png
+          chmod +x dist/deskpresent-linux/DeskPresent
+          tar -czf dist/DeskPresent-Linux-x86_64.tar.gz -C dist/deskpresent-linux DeskPresent icon.png
+
+      - name: Upload Linux Archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskPresent-Linux-x86_64
+          path: dist/DeskPresent-Linux-x86_64.tar.gz

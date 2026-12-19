@@ -15,8 +15,11 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+#[cfg(windows)]
 use windows::core::{w, PCWSTR};
+#[cfg(windows)]
 use windows::Win32::Foundation::{LPARAM, WPARAM};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 
 pub const WM_UI_PLAY_PAUSE: u32 = 0x8000 + 20;
@@ -102,12 +105,44 @@ struct CompressProgressState {
 }
 
 fn notify_daemon(msg: u32, wparam: usize) {
+    #[cfg(windows)]
     unsafe {
         if let Ok(hwnd) = FindWindowW(w!("DeskPresentTrayClass"), PCWSTR::null()) {
             if !hwnd.0.is_null() {
                 let _ = PostMessageW(hwnd, msg, WPARAM(wparam), LPARAM(0));
             }
         }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        if let Ok(mut stream) = UnixStream::connect(crate::config::daemon_sock_path()) {
+            let line = format!("{msg} {wparam}\n");
+            let _ = stream.write_all(line.as_bytes());
+        }
+    }
+}
+
+fn open_dir_in_file_manager(path: &Path, select_file: bool) {
+    #[cfg(windows)]
+    {
+        if select_file {
+            let _ = Command::new("explorer")
+                .arg(format!("/select,{}", path.to_string_lossy()))
+                .spawn();
+        } else {
+            let _ = Command::new("explorer").arg(path).spawn();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = if select_file && path.is_file() {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        let _ = Command::new("xdg-open").arg(dir).spawn();
     }
 }
 
@@ -297,9 +332,17 @@ impl DeskPresentApp {
             size_tx,
             size_rx,
             status_note: if crate::mpv::find_mpv().is_some() {
-                "mpv · d3d11va · 0ms Loop".to_string()
+                if cfg!(windows) {
+                    "mpv · d3d11va · 0ms Loop".to_string()
+                } else {
+                    "mpv · Wayland/X11 · 0ms Loop".to_string()
+                }
             } else {
-                "DXGI · Media Foundation".to_string()
+                if cfg!(windows) {
+                    "DXGI · Media Foundation".to_string()
+                } else {
+                    "Install mpv / mpvpaper".to_string()
+                }
             },
         }
     }
@@ -1458,7 +1501,7 @@ impl DeskPresentApp {
                 }
             }
             if ui.add(egui::Button::new("Open Folder").fill(pal.pill_bg).rounding(14.0).min_size(Vec2::new(92.0, 26.0))).clicked() {
-                let _ = Command::new("explorer").arg(downloads_dir()).spawn();
+                open_dir_in_file_manager(&downloads_dir(), false);
             }
         });
         ui.add_space(8.0);
@@ -1608,7 +1651,7 @@ impl DeskPresentApp {
                                         to_fav = Some(path.clone());
                                     }
                                     if ui.add(egui::Button::new(RichText::new("Dir").size(10.5)).fill(pal.pill_bg).min_size(Vec2::new(28.0, 24.0)).rounding(8.0)).clicked() {
-                                        let _ = Command::new("explorer").arg(format!("/select,{path}")).spawn();
+                                        open_dir_in_file_manager(Path::new(path), true);
                                     }
                                     if ui.add(egui::Button::new(RichText::new("×").size(11.5)).fill(pal.pill_bg).min_size(Vec2::new(24.0, 24.0)).rounding(8.0)).clicked() {
                                         to_del = Some(path.clone());
@@ -2298,7 +2341,12 @@ impl DeskPresentApp {
                 ui.add_space(8.0);
                 changed |= toggle_row(ui, "Smart 1080p iGPU Cache (FFmpeg)", &mut self.config.smart_downscale, pal);
                 ui.add_space(8.0);
-                if toggle_row(ui, "Start with Windows", &mut self.config.start_with_windows, pal) {
+                let startup_lbl = if cfg!(windows) {
+                    "Start with Windows"
+                } else {
+                    "Start on Login"
+                };
+                if toggle_row(ui, startup_lbl, &mut self.config.start_with_windows, pal) {
                     set_startup(self.config.start_with_windows);
                     changed = true;
                 }
