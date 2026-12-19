@@ -1045,9 +1045,6 @@ impl eframe::App for DeskPresentApp {
                 if changed {
                     self.config.save();
                     notify_daemon(WM_UI_RELOAD_CONFIG, 0);
-                    if svc_toggled {
-                        notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
-                    }
                 }
 
                 ui.add_space(10.0);
