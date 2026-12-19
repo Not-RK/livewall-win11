@@ -1,12 +1,21 @@
 name: Build DeskPresent (Windows & Linux)
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Build target (ask user before running)'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - linux
+          - windows
 
 jobs:
   build:
+    if: github.event.inputs.target == 'both' || github.event.inputs.target == 'windows'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -60,6 +69,7 @@ jobs:
           path: dist\DeskPresent-Setup.exe
 
   build-linux:
+    if: github.event.inputs.target == 'both' || github.event.inputs.target == 'linux'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

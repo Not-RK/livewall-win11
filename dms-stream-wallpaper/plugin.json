@@ -1,0 +1,20 @@
+{
+  "$schema": "https://duxlabs.dev/schemas/plugin.json",
+  "id": "streamWallpaper",
+  "name": "Stream Wallpaper",
+  "description": "Stream live videos, HLS/DASH, and YouTube/Twitch URLs as wallpapers via isolated mpvpaper with hybrid GPU safety",
+  "version": "1.0.0",
+  "author": "DeskPresent / Not-RK",
+  "type": "composite",
+  "capabilities": ["wallpaper", "daemon", "dankbar-widget", "control-center", "network"],
+  "components": {
+    "daemon": "./StreamDaemon.qml",
+    "widget": "./StreamWidget.qml"
+  },
+  "settings": "./StreamSettings.qml",
+  "startupCheck": "./StartupCheck.qml",
+  "icon": "live_tv",
+  "requires_dms": ">=2.0.0",
+  "dependencies": ["mpvpaper", "yt-dlp", "ffmpeg", "socat"],
+  "permissions": ["settings_read", "settings_write", "process", "network"]
+}
