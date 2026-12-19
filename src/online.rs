@@ -259,7 +259,7 @@ pub fn fetch_livelyapp_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
             .collect::<Vec<_>>()
             .join(" ");
 
-        let mp4_url = format!("{marker}{slug}/preview.mp4");
+        let mp4_url = format!("{marker}{slug}/download.mp4");
         let thumb_url = format!("https://cdn.livelywallpaper.app/images/wallpapers/library/{slug}-640.webp");
 
         items.push(OnlineWallpaper {
@@ -302,6 +302,16 @@ pub fn ensure_online_thumb_async(id: String, thumb_url: String) {
                 let mut reader = resp.into_reader();
                 if io::copy(&mut reader, &mut file).is_ok() {
                     let _ = std::fs::rename(&tmp, &dest);
+                } else if let Some(base) = url.strip_suffix("/download.mp4") {
+                    let hd = format!("{base}/hd.mp4");
+                    let prev = format!("{base}/preview.mp4");
+                    match agent().get(&hd).call().or_else(|_| agent().get(&prev).call()) {
+                        Ok(r2) => r2,
+                        Err(e2) => {
+                            let _ = tx.send(DownloadEvent::Done(Err(format!("Download failed: {e2}"))));
+                            return;
+                        }
+                    }
                 } else {
                     let _ = std::fs::remove_file(&tmp);
                 }
@@ -336,6 +346,16 @@ pub fn download_video_with_progress(
                 if let Some(rest) = url.strip_prefix("https://cdn.jsdelivr.net/gh/Not-RK/livewall-win11@main/") {
                     let fallback = format!("https://github.com/Not-RK/livewall-win11/raw/main/{rest}");
                     match agent().get(&fallback).call() {
+                        Ok(r2) => r2,
+                        Err(e2) => {
+                            let _ = tx.send(DownloadEvent::Done(Err(format!("Download failed: {e2}"))));
+                            return;
+                        }
+                    }
+                } else if let Some(base) = url.strip_suffix("/download.mp4") {
+                    let hd = format!("{base}/hd.mp4");
+                    let prev = format!("{base}/preview.mp4");
+                    match agent().get(&hd).call().or_else(|_| agent().get(&prev).call()) {
                         Ok(r2) => r2,
                         Err(e2) => {
                             let _ = tx.send(DownloadEvent::Done(Err(format!("Download failed: {e2}"))));
