@@ -196,7 +196,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
         return;
     }
 
-    let host_class = w!("LiveWallHostClass");
+    let host_class = w!("DeskPresentHostClass");
     if st.config.per_monitor {
         let monitors = desktop::enumerate_monitors();
         for mon in monitors {
@@ -341,7 +341,7 @@ fn main() {
     }
 
     unsafe {
-        if let Ok(existing) = FindWindowW(w!("LiveWallTrayClass"), PCWSTR::null()) {
+        if let Ok(existing) = FindWindowW(w!("DeskPresentTrayClass"), PCWSTR::null()) {
             if !existing.0.is_null() {
                 open_ui_window();
                 return;
@@ -363,8 +363,8 @@ fn main() {
             std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
         );
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
-        let class_name = w!("LiveWallTrayClass");
-        let host_class = w!("LiveWallHostClass");
+        let class_name = w!("DeskPresentTrayClass");
+        let host_class = w!("DeskPresentHostClass");
 
         let wc_host = WNDCLASSW {
             lpfnWndProc: Some(host_wnd_proc),
@@ -385,7 +385,7 @@ fn main() {
         let tray_hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class_name,
-            w!("LiveWall"),
+            w!("DeskPresent"),
             WS_OVERLAPPEDWINDOW,
             0,
             0,

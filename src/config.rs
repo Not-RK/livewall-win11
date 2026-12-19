@@ -90,7 +90,7 @@ pub fn app_data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("LiveWall");
+    let dir = base.join("DeskPresent");
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -226,7 +226,7 @@ pub fn set_startup(enable: bool) {
     let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
         .encode_utf16()
         .collect();
-    let value_name: Vec<u16> = "LiveWall\0".encode_utf16().collect();
+    let value_name: Vec<u16> = "DeskPresent\0".encode_utf16().collect();
 
     unsafe {
         let mut hkey = HKEY::default();

@@ -24,7 +24,7 @@ fn agent() -> &'static ureq::Agent {
         ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(6))
             .timeout_read(Duration::from_secs(15))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) LiveWall/0.3")
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) DeskPresent/0.7")
             .build()
     })
 }

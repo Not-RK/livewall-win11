@@ -131,7 +131,7 @@ pub fn create_wallpaper_host_rect(
         let hwnd = CreateWindowExW(
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
             class_name,
-            w!("LiveWallHost"),
+            w!("DeskPresentHost"),
             WS_POPUP | WS_VISIBLE,
             x,
             y,

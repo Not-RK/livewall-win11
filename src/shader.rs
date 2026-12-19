@@ -445,7 +445,7 @@ unsafe extern "system" fn shader_wnd_proc(
 pub fn run_shader(shader_name: String) {
     unsafe {
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
-        let class_name = w!("LiveWallDCompShaderHost");
+        let class_name = w!("DeskPresentDCompShaderHost");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(shader_wnd_proc),
             hInstance: hinstance.into(),

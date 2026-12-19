@@ -45,7 +45,7 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
-          & $iscc installer\livewall.iss
+          & $iscc installer\deskpresent.iss
 
       - name: Upload Portable ZIP
         uses: actions/upload-artifact@v4

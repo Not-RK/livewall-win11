@@ -103,7 +103,7 @@ struct CompressProgressState {
 
 fn notify_daemon(msg: u32, wparam: usize) {
     unsafe {
-        if let Ok(hwnd) = FindWindowW(w!("LiveWallTrayClass"), PCWSTR::null()) {
+        if let Ok(hwnd) = FindWindowW(w!("DeskPresentTrayClass"), PCWSTR::null()) {
             if !hwnd.0.is_null() {
                 let _ = PostMessageW(hwnd, msg, WPARAM(wparam), LPARAM(0));
             }
@@ -138,7 +138,7 @@ pub fn run_ui() {
     let _ = eframe::run_native(
         "DeskPresent",
         options,
-        Box::new(|cc| Ok(Box::new(LiveWallApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(DeskPresentApp::new(cc)))),
     );
 }
 
@@ -156,7 +156,7 @@ struct Palette {
 
 impl Palette {
     fn from_mode(dark: bool) -> Self {
-        let accent = Color32::from_rgb(249, 115, 22); // FerroPane Rust-orange
+        let accent = Color32::from_rgb(249, 115, 22); // DeskPresent Rust-orange
         if dark {
             Self {
                 bg: Color32::from_rgb(16, 18, 24),
@@ -185,7 +185,7 @@ impl Palette {
     }
 }
 
-struct LiveWallApp {
+struct DeskPresentApp {
     config: AppConfig,
     monitors: Vec<MonitorRect>,
     selected_monitor: usize,
@@ -227,7 +227,7 @@ struct LiveWallApp {
     status_note: String,
 }
 
-impl LiveWallApp {
+impl DeskPresentApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut config = AppConfig::load();
         if config.scan_watched_folders() > 0 {
@@ -551,7 +551,7 @@ fn apply_visuals(ctx: &egui::Context, dark: bool) {
     ctx.set_visuals(visuals);
 }
 
-impl eframe::App for LiveWallApp {
+impl eframe::App for DeskPresentApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let pal = Palette::from_mode(self.config.dark_mode);
 
@@ -1107,7 +1107,7 @@ impl eframe::App for LiveWallApp {
     }
 }
 
-impl LiveWallApp {
+impl DeskPresentApp {
     fn draw_modals(&mut self, ctx: &egui::Context, pal: &Palette) {
         if let Some((path, stats)) = self.pending_compress_prompt.clone() {
             let mut action: Option<u8> = None;

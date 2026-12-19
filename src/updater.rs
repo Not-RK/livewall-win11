@@ -83,19 +83,14 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         .map_err(|e| format!("Invalid release JSON: {e}"))?;
 
     if parse_ver(&rel.tag_name) > parse_ver(CURRENT_VERSION) {
-        let asset = rel
+        if let Some(asset) = rel
             .assets
-            .iter()
+            .into_iter()
             .find(|a| a.name.eq_ignore_ascii_case("DeskPresent-Setup.exe"))
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("LiveWall-Setup.exe"))
-            });
-        if let Some(asset) = asset {
+        {
             return Ok(Some(UpdateInfo {
                 version: rel.tag_name,
-                setup_url: asset.browser_download_url.clone(),
+                setup_url: asset.browser_download_url,
             }));
         }
     }

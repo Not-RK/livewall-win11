@@ -66,7 +66,7 @@ pub fn update_ytdlp() -> Result<String, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(60))
-        .user_agent("FerroPane/0.5")
+        .user_agent("DeskPresent/0.7")
         .build();
 
     let resp = agent
