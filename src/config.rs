@@ -35,6 +35,12 @@ pub struct AppConfig {
     pub yt_stream_volume: f32,
     #[serde(default)]
     pub ytdlp_cookies_browser: String,
+    #[serde(default)]
+    pub grade_brightness: f32,
+    #[serde(default = "default_one")]
+    pub grade_contrast: f32,
+    #[serde(default = "default_one")]
+    pub grade_saturation: f32,
     pub auto_pause_fullscreen: bool,
     pub auto_pause_battery: bool,
     pub start_with_windows: bool,
@@ -57,6 +63,9 @@ impl Default for AppConfig {
             yt_stream_audio: false,
             yt_stream_volume: 0.7,
             ytdlp_cookies_browser: String::new(),
+            grade_brightness: 0.0,
+            grade_contrast: 1.0,
+            grade_saturation: 1.0,
             auto_pause_fullscreen: true,
             auto_pause_battery: true,
             start_with_windows: false,

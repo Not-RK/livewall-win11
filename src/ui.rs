@@ -25,6 +25,7 @@ pub const WM_UI_APPLY_WALLPAPER: u32 = 0x8000 + 22;
 pub const WM_UI_SET_SPEED: u32 = 0x8000 + 23;
 pub const WM_UI_SET_AUDIO: u32 = 0x8000 + 24;
 pub const WM_UI_SEEK: u32 = 0x8000 + 25;
+pub const WM_UI_SET_GRADE: u32 = 0x8000 + 26;
 
 const SHADERS: [(&str, &str, Color32); 6] = [
     ("Nebula Drift", "Deep-space glowing orbs · Audio + Mouse", Color32::from_rgb(59, 130, 246)),
@@ -295,7 +296,11 @@ impl LiveWallApp {
             size_requested: HashSet::new(),
             size_tx,
             size_rx,
-            status_note: "DXGI · Media Foundation".to_string(),
+            status_note: if crate::mpv::find_mpv().is_some() {
+                "mpv · d3d11va · 0ms Loop".to_string()
+            } else {
+                "DXGI · Media Foundation".to_string()
+            },
         }
     }
 
@@ -951,15 +956,26 @@ impl eframe::App for LiveWallApp {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(6.0);
-                ui.label(RichText::new("Color Grading (FFmpeg)").size(12.5).strong().color(pal.text));
+                let has_mpv = crate::mpv::find_mpv().is_some();
+                ui.label(
+                    RichText::new(if has_mpv {
+                        "Color Grading (Live mpv)"
+                    } else {
+                        "Color Grading (FFmpeg)"
+                    })
+                    .size(12.5)
+                    .strong()
+                    .color(pal.text),
+                );
                 ui.add_space(4.0);
+                let mut grade_changed = false;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Brightness").size(11.5).color(pal.subtext));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(format!("{:+.2}", self.grade_brightness)).size(11.0).color(pal.text));
                     });
                 });
-                ui.add(egui::Slider::new(&mut self.grade_brightness, -0.4..=0.4).step_by(0.02).show_value(false));
+                grade_changed |= ui.add(egui::Slider::new(&mut self.grade_brightness, -0.4..=0.4).step_by(0.02).show_value(false)).changed();
 
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Contrast").size(11.5).color(pal.subtext));
@@ -967,7 +983,7 @@ impl eframe::App for LiveWallApp {
                         ui.label(RichText::new(format!("{:.2}x", self.grade_contrast)).size(11.0).color(pal.text));
                     });
                 });
-                ui.add(egui::Slider::new(&mut self.grade_contrast, 0.5..=1.8).step_by(0.05).show_value(false));
+                grade_changed |= ui.add(egui::Slider::new(&mut self.grade_contrast, 0.5..=1.8).step_by(0.05).show_value(false)).changed();
 
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Saturation").size(11.5).color(pal.subtext));
@@ -975,46 +991,56 @@ impl eframe::App for LiveWallApp {
                         ui.label(RichText::new(format!("{:.2}x", self.grade_saturation)).size(11.0).color(pal.text));
                     });
                 });
-                ui.add(egui::Slider::new(&mut self.grade_saturation, 0.0..=2.0).step_by(0.05).show_value(false));
+                grade_changed |= ui.add(egui::Slider::new(&mut self.grade_saturation, 0.0..=2.0).step_by(0.05).show_value(false)).changed();
+
+                if grade_changed && has_mpv {
+                    self.config.grade_brightness = self.grade_brightness;
+                    self.config.grade_contrast = self.grade_contrast;
+                    self.config.grade_saturation = self.grade_saturation;
+                    self.config.save();
+                    notify_daemon(WM_UI_SET_GRADE, 0);
+                }
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let can_grade = preview_path.as_deref().map(|p| !youtube::is_ytdlp_url(p)).unwrap_or(false)
-                        && self.compress_state.is_none();
-                    if ui
-                        .add_enabled(
-                            can_grade,
-                            egui::Button::new(RichText::new("Apply Grade").size(11.5).color(Color32::WHITE).strong())
-                                .fill(Color32::from_rgb(56, 189, 248))
-                                .min_size(Vec2::new(150.0, 28.0))
-                                .rounding(8.0),
-                        )
-                        .clicked()
-                    {
-                        if let Some(p) = preview_path.clone() {
-                            let (tx, rx) = mpsc::channel();
-                            let cancel = Arc::new(AtomicBool::new(false));
-                            ffmpeg::apply_color_grade_with_progress(
-                                p.clone(),
-                                self.grade_brightness,
-                                self.grade_contrast,
-                                self.grade_saturation,
-                                tx,
-                                cancel.clone(),
-                            );
-                            self.compress_state = Some(CompressProgressState {
-                                orig_path: p,
-                                progress: 0.0,
-                                rx,
-                                cancel,
-                            });
+                    if !has_mpv {
+                        let can_grade = preview_path.as_deref().map(|p| !youtube::is_ytdlp_url(p)).unwrap_or(false)
+                            && self.compress_state.is_none();
+                        if ui
+                            .add_enabled(
+                                can_grade,
+                                egui::Button::new(RichText::new("Apply Grade").size(11.5).color(Color32::WHITE).strong())
+                                    .fill(Color32::from_rgb(56, 189, 248))
+                                    .min_size(Vec2::new(150.0, 28.0))
+                                    .rounding(8.0),
+                            )
+                            .clicked()
+                        {
+                            if let Some(p) = preview_path.clone() {
+                                let (tx, rx) = mpsc::channel();
+                                let cancel = Arc::new(AtomicBool::new(false));
+                                ffmpeg::apply_color_grade_with_progress(
+                                    p.clone(),
+                                    self.grade_brightness,
+                                    self.grade_contrast,
+                                    self.grade_saturation,
+                                    tx,
+                                    cancel.clone(),
+                                );
+                                self.compress_state = Some(CompressProgressState {
+                                    orig_path: p,
+                                    progress: 0.0,
+                                    rx,
+                                    cancel,
+                                });
+                            }
                         }
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Reset").size(11.5))
+                            egui::Button::new(RichText::new("Reset Grade").size(11.5))
                                 .fill(pal.pill_bg)
-                                .min_size(Vec2::new(72.0, 28.0))
+                                .min_size(Vec2::new(if has_mpv { ui.available_width() } else { 72.0 }, 28.0))
                                 .rounding(8.0),
                         )
                         .clicked()
@@ -1022,6 +1048,13 @@ impl eframe::App for LiveWallApp {
                         self.grade_brightness = 0.0;
                         self.grade_contrast = 1.0;
                         self.grade_saturation = 1.0;
+                        if has_mpv {
+                            self.config.grade_brightness = 0.0;
+                            self.config.grade_contrast = 1.0;
+                            self.config.grade_saturation = 1.0;
+                            self.config.save();
+                            notify_daemon(WM_UI_SET_GRADE, 0);
+                        }
                     }
                 });
                 ui.add_space(6.0);

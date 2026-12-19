@@ -5,6 +5,7 @@ mod config;
 mod desktop;
 mod ffmpeg;
 mod media;
+mod mpv;
 mod online;
 mod shader;
 mod ui;
@@ -14,11 +15,12 @@ mod youtube;
 use config::{set_startup, AppConfig};
 use ffmpeg::WM_CACHE_READY;
 use media::NativeMediaPlayer;
+use mpv::MpvPlayer;
 use std::cell::RefCell;
 use std::process::{Child, Command};
 use ui::{
     WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SEEK, WM_UI_SET_AUDIO,
-    WM_UI_SET_SPEED,
+    WM_UI_SET_GRADE, WM_UI_SET_SPEED,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -55,9 +57,100 @@ const IDM_STARTUP: usize = 1005;
 const IDM_CLEAR_CACHE: usize = 1006;
 const IDM_EXIT: usize = 1007;
 
+enum WallpaperPlayer {
+    Mpv(MpvPlayer),
+    Native(NativeMediaPlayer),
+}
+
+impl WallpaperPlayer {
+    fn new(hwnd: HWND) -> Self {
+        if mpv::find_mpv().is_some() {
+            Self::Mpv(MpvPlayer::new(hwnd))
+        } else {
+            Self::Native(NativeMediaPlayer::new(hwnd))
+        }
+    }
+
+    fn start(&mut self, path: &str, cfg: &AppConfig, muted: bool, vol: f32) -> bool {
+        match self {
+            Self::Mpv(m) => m.start(
+                path,
+                cfg.playback_speed,
+                muted,
+                vol,
+                cfg.grade_brightness,
+                cfg.grade_contrast,
+                cfg.grade_saturation,
+            ),
+            Self::Native(n) => n.start(path, cfg.playback_speed, muted, vol),
+        }
+    }
+
+    fn tick_loop(&mut self) {
+        if let Self::Native(n) = self {
+            n.tick_loop();
+        }
+    }
+
+    fn stop(&mut self) {
+        match self {
+            Self::Mpv(m) => m.stop(),
+            Self::Native(n) => n.stop(),
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        match self {
+            Self::Mpv(m) => m.set_paused(paused),
+            Self::Native(n) => n.set_paused(paused),
+        }
+    }
+
+    fn toggle_pause(&mut self) {
+        match self {
+            Self::Mpv(m) => m.toggle_pause(),
+            Self::Native(n) => n.toggle_pause(),
+        }
+    }
+
+    fn set_playback_speed(&mut self, speed: f32) {
+        match self {
+            Self::Mpv(m) => m.set_playback_speed(speed),
+            Self::Native(n) => n.set_playback_speed(speed),
+        }
+    }
+
+    fn set_audio(&mut self, muted: bool, volume: f32) {
+        match self {
+            Self::Mpv(m) => m.set_audio(muted, volume),
+            Self::Native(n) => n.set_audio(muted, volume),
+        }
+    }
+
+    fn set_color_grade(&self, b: f32, c: f32, s: f32) {
+        if let Self::Mpv(m) = self {
+            m.set_color_grade(b, c, s);
+        }
+    }
+
+    fn seek_to(&self, secs: f64) {
+        match self {
+            Self::Mpv(m) => m.seek_to(secs),
+            Self::Native(n) => n.seek_to(secs),
+        }
+    }
+
+    fn get_position(&self) -> (f64, f64, bool) {
+        match self {
+            Self::Mpv(m) => m.get_position(),
+            Self::Native(n) => n.get_position(),
+        }
+    }
+}
+
 struct MonitorSlot {
     hwnd: HWND,
-    player: NativeMediaPlayer,
+    player: WallpaperPlayer,
     source_path: Option<String>,
 }
 
@@ -116,8 +209,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
             if let Some(hwnd) =
                 desktop::create_wallpaper_host_rect(host_class, mon.x, mon.y, mon.w, mon.h)
             {
-                let mut player = NativeMediaPlayer::new(hwnd);
-                let spd = st.config.playback_speed;
+                let mut player = WallpaperPlayer::new(hwnd);
                 if let Some(ref orig_path) = path_opt {
                     if youtube::is_ytdlp_url(orig_path) {
                         let yt_url = orig_path.clone();
@@ -140,7 +232,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
                     } else {
                         let cached = ffmpeg::get_cached_path(orig_path);
                         if cached.exists() {
-                            player.start(&cached.to_string_lossy(), spd, true, 0.0);
+                            player.start(&cached.to_string_lossy(), &st.config, true, 0.0);
                         } else if orig_path.to_lowercase().ends_with(".gif") {
                             let gif_path = orig_path.clone();
                             let hwnd_raw = tray_hwnd.0 as isize;
@@ -158,7 +250,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
                                 }
                             });
                         } else {
-                            player.start(orig_path, spd, true, 0.0);
+                            player.start(orig_path, &st.config, true, 0.0);
                         }
                     }
                 }
@@ -170,8 +262,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
             }
         }
     } else if let Some(hwnd) = desktop::create_wallpaper_host(host_class) {
-        let mut player = NativeMediaPlayer::new(hwnd);
-        let spd = st.config.playback_speed;
+        let mut player = WallpaperPlayer::new(hwnd);
         let path_opt = st.config.wallpaper_path.clone();
         if let Some(ref orig_path) = path_opt {
             if youtube::is_ytdlp_url(orig_path) {
@@ -195,7 +286,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
             } else {
                 let cached = ffmpeg::get_cached_path(orig_path);
                 if cached.exists() {
-                    player.start(&cached.to_string_lossy(), spd, true, 0.0);
+                    player.start(&cached.to_string_lossy(), &st.config, true, 0.0);
                 } else if orig_path.to_lowercase().ends_with(".gif") {
                     let gif_path = orig_path.clone();
                     let hwnd_raw = tray_hwnd.0 as isize;
@@ -213,7 +304,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
                         }
                     });
                 } else {
-                    player.start(orig_path, spd, true, 0.0);
+                    player.start(orig_path, &st.config, true, 0.0);
                 }
             }
         }
@@ -433,6 +524,20 @@ unsafe extern "system" fn tray_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_UI_SET_GRADE => {
+            STATE.with(|s| {
+                if let Some(ref mut st) = *s.borrow_mut() {
+                    st.config = AppConfig::load();
+                    let b = st.config.grade_brightness;
+                    let c = st.config.grade_contrast;
+                    let sat = st.config.grade_saturation;
+                    for slot in &st.slots {
+                        slot.player.set_color_grade(b, c, sat);
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_UI_SEEK => {
             let secs = (wparam.0 as f64) / 10.0;
             STATE.with(|s| {
@@ -465,12 +570,11 @@ unsafe extern "system" fn tray_wnd_proc(
                 let (yt_url, stream_url) = *pair;
                 STATE.with(|s| {
                     if let Some(ref mut st) = *s.borrow_mut() {
-                        let spd = st.config.playback_speed;
                         let muted = !st.config.yt_stream_audio;
                         let vol = st.config.yt_stream_volume;
                         for slot in &mut st.slots {
                             if slot.source_path.as_deref() == Some(yt_url.as_str()) {
-                                slot.player.start(&stream_url, spd, muted, vol);
+                                slot.player.start(&stream_url, &st.config, muted, vol);
                             }
                         }
                     }
@@ -484,10 +588,9 @@ unsafe extern "system" fn tray_wnd_proc(
                 let (gif_path, mp4_path) = *pair;
                 STATE.with(|s| {
                     if let Some(ref mut st) = *s.borrow_mut() {
-                        let spd = st.config.playback_speed;
                         for slot in &mut st.slots {
                             if slot.source_path.as_deref() == Some(gif_path.as_str()) {
-                                slot.player.start(&mp4_path, spd, true, 0.0);
+                                slot.player.start(&mp4_path, &st.config, true, 0.0);
                             }
                         }
                     }
@@ -503,10 +606,9 @@ unsafe extern "system" fn tray_wnd_proc(
                         let cached = ffmpeg::get_cached_path(&orig_path);
                         if cached.exists() {
                             let cached_str = cached.to_string_lossy().into_owned();
-                            let spd = st.config.playback_speed;
                             for slot in &mut st.slots {
                                 if slot.source_path.as_deref() == Some(orig_path.as_str()) {
-                                    slot.player.start(&cached_str, spd, true, 0.0);
+                                    slot.player.start(&cached_str, &st.config, true, 0.0);
                                 }
                             }
                         }
