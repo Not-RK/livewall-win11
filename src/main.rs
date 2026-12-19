@@ -24,7 +24,7 @@ mod win_app {
         WM_UI_APPLY_WALLPAPER, WM_UI_PLAY_PAUSE, WM_UI_RELOAD_CONFIG, WM_UI_SEEK,
         WM_UI_SET_AUDIO, WM_UI_SET_GRADE, WM_UI_SET_SPEED,
     };
-    use super::{autopause, config, desktop, ffmpeg, shader, ui, youtube};
+    use super::{autopause, config, desktop, ffmpeg, mpv, shader, ui, youtube};
     use std::cell::RefCell;
     use std::process::{Child, Command};
     use windows::core::{w, PCWSTR};
