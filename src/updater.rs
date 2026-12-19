@@ -44,7 +44,7 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         .redirects(0)
         .timeout_connect(Duration::from_secs(6))
         .timeout_read(Duration::from_secs(10))
-        .user_agent("FerroPane-Updater/0.5")
+        .user_agent("DeskPresent-Updater/0.7")
         .build();
 
     if let Ok(resp) = no_redir.get(LATEST_RELEASE_WEB).call() {
@@ -55,7 +55,7 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
                         return Ok(Some(UpdateInfo {
                             version: tag.to_string(),
                             setup_url: format!(
-                                "https://github.com/Not-RK/livewall-win11/releases/download/{tag}/LiveWall-Setup.exe"
+                                "https://github.com/Not-RK/livewall-win11/releases/download/{tag}/DeskPresent-Setup.exe"
                             ),
                         }));
                     }
@@ -69,7 +69,7 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(6))
         .timeout_read(Duration::from_secs(10))
-        .user_agent("FerroPane-Updater/0.5")
+        .user_agent("DeskPresent-Updater/0.7")
         .build();
 
     let resp = match agent.get(LATEST_RELEASE_API).call() {
@@ -83,14 +83,19 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         .map_err(|e| format!("Invalid release JSON: {e}"))?;
 
     if parse_ver(&rel.tag_name) > parse_ver(CURRENT_VERSION) {
-        if let Some(asset) = rel
+        let asset = rel
             .assets
-            .into_iter()
-            .find(|a| a.name.eq_ignore_ascii_case("LiveWall-Setup.exe"))
-        {
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("DeskPresent-Setup.exe"))
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case("LiveWall-Setup.exe"))
+            });
+        if let Some(asset) = asset {
             return Ok(Some(UpdateInfo {
                 version: rel.tag_name,
-                setup_url: asset.browser_download_url,
+                setup_url: asset.browser_download_url.clone(),
             }));
         }
     }
@@ -101,7 +106,7 @@ pub fn download_and_install_update(setup_url: &str) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(8))
         .timeout_read(Duration::from_secs(60))
-        .user_agent("LiveWall-Updater/0.3")
+        .user_agent("DeskPresent-Updater/0.7")
         .build();
 
     let resp = agent
@@ -109,7 +114,7 @@ pub fn download_and_install_update(setup_url: &str) -> Result<(), String> {
         .call()
         .map_err(|e| format!("Download update failed: {e}"))?;
 
-    let dest = std::env::temp_dir().join("LiveWall-Setup-Update.exe");
+    let dest = std::env::temp_dir().join("DeskPresent-Setup-Update.exe");
     let mut file = File::create(&dest).map_err(|e| format!("Create temp file failed: {e}"))?;
     let mut reader = resp.into_reader();
     io::copy(&mut reader, &mut file).map_err(|e| format!("Write update failed: {e}"))?;

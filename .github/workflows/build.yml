@@ -1,4 +1,4 @@
-name: Build LiveWall (Windows 11)
+name: Build DeskPresent (Windows 11)
 
 on:
   push:
@@ -35,8 +35,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target\release\livewall.exe dist\livewall.exe
-          Compress-Archive -Path dist\livewall.exe -DestinationPath dist\LiveWall-Windows11.zip -Force
+          Copy-Item target\release\DeskPresent.exe dist\DeskPresent.exe
+          Compress-Archive -Path dist\DeskPresent.exe -DestinationPath dist\DeskPresent-Windows11.zip -Force
 
       - name: Build 1-Click Installer (Inno Setup)
         shell: pwsh
@@ -50,11 +50,11 @@ jobs:
       - name: Upload Portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: LiveWall-Windows11
-          path: dist\LiveWall-Windows11.zip
+          name: DeskPresent-Windows11
+          path: dist\DeskPresent-Windows11.zip
 
       - name: Upload 1-Click Setup Installer
         uses: actions/upload-artifact@v4
         with:
-          name: LiveWall-Setup
-          path: dist\LiveWall-Setup.exe
+          name: DeskPresent-Setup
+          path: dist\DeskPresent-Setup.exe
