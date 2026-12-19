@@ -302,16 +302,6 @@ pub fn ensure_online_thumb_async(id: String, thumb_url: String) {
                 let mut reader = resp.into_reader();
                 if io::copy(&mut reader, &mut file).is_ok() {
                     let _ = std::fs::rename(&tmp, &dest);
-                } else if let Some(base) = url.strip_suffix("/download.mp4") {
-                    let hd = format!("{base}/hd.mp4");
-                    let prev = format!("{base}/preview.mp4");
-                    match agent().get(&hd).call().or_else(|_| agent().get(&prev).call()) {
-                        Ok(r2) => r2,
-                        Err(e2) => {
-                            let _ = tx.send(DownloadEvent::Done(Err(format!("Download failed: {e2}"))));
-                            return;
-                        }
-                    }
                 } else {
                     let _ = std::fs::remove_file(&tmp);
                 }
