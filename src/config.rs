@@ -47,6 +47,8 @@ pub struct AppConfig {
     pub auto_pause_battery: bool,
     pub start_with_windows: bool,
     pub smart_downscale: bool,
+    #[serde(default = "default_true")]
+    pub service_enabled: bool,
 }
 
 impl Default for AppConfig {
@@ -72,6 +74,7 @@ impl Default for AppConfig {
             auto_pause_battery: true,
             start_with_windows: false,
             smart_downscale: true,
+            service_enabled: true,
         }
     }
 }

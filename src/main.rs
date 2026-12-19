@@ -60,6 +60,7 @@ const IDM_AUTOPAUSE_BAT: usize = 1004;
 const IDM_STARTUP: usize = 1005;
 const IDM_CLEAR_CACHE: usize = 1006;
 const IDM_EXIT: usize = 1007;
+const IDM_SERVICE: usize = 1008;
 
 enum WallpaperPlayer {
     Mpv(MpvPlayer),
@@ -190,6 +191,9 @@ fn stop_all_playback(st: &mut AppState) {
 
 fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
     stop_all_playback(st);
+    if !st.config.service_enabled {
+        return;
+    }
 
     if let Some(ref shader_name) = st.config.active_shader {
         if let Ok(exe) = std::env::current_exe() {
@@ -323,6 +327,7 @@ fn apply_active_mode(st: &mut AppState, tray_hwnd: HWND) {
 fn apply_wallpaper_path(tray_hwnd: HWND, path_str: String) {
     STATE.with(|s| {
         if let Some(ref mut st) = *s.borrow_mut() {
+            st.config.service_enabled = true;
             st.config.active_shader = None;
             st.config.wallpaper_path = Some(path_str.clone());
             st.config.add_recent(&path_str);
@@ -682,19 +687,21 @@ unsafe fn show_context_menu(hwnd: HWND) {
         return;
     }
 
-    let (fs_flag, bat_flag, start_flag) = STATE.with(|s| {
+    let (svc_flag, fs_flag, bat_flag, start_flag) = STATE.with(|s| {
         if let Some(ref st) = *s.borrow() {
             (
+                if st.config.service_enabled { MF_CHECKED } else { MF_UNCHECKED },
                 if st.config.auto_pause_fullscreen { MF_CHECKED } else { MF_UNCHECKED },
                 if st.config.auto_pause_battery { MF_CHECKED } else { MF_UNCHECKED },
                 if st.config.start_with_windows { MF_CHECKED } else { MF_UNCHECKED },
             )
         } else {
-            (MF_UNCHECKED, MF_UNCHECKED, MF_UNCHECKED)
+            (MF_CHECKED, MF_UNCHECKED, MF_UNCHECKED, MF_UNCHECKED)
         }
     });
 
     let _ = AppendMenuW(hmenu, MF_STRING, IDM_OPEN_UI, w!("Open DeskPresent Dashboard"));
+    let _ = AppendMenuW(hmenu, MF_STRING | svc_flag, IDM_SERVICE, w!("Live Wallpaper Service (ON/OFF)"));
     let _ = AppendMenuW(hmenu, MF_STRING, IDM_SELECT, w!("Select Wallpaper..."));
     let _ = AppendMenuW(hmenu, MF_STRING, IDM_PLAY_PAUSE, w!("Play / Pause"));
     let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -715,6 +722,15 @@ unsafe fn show_context_menu(hwnd: HWND) {
 unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
     match cmd {
         IDM_OPEN_UI => open_ui_window(),
+        IDM_SERVICE => {
+            STATE.with(|s| {
+                if let Some(ref mut st) = *s.borrow_mut() {
+                    st.config.service_enabled = !st.config.service_enabled;
+                    st.config.save();
+                    apply_active_mode(st, hwnd);
+                }
+            });
+        }
         IDM_SELECT => {
             if let Some(file) = rfd::FileDialog::new()
                 .add_filter("Animated Wallpapers", &["mp4", "mkv", "webm", "mov", "gif", "m4v", "avi", "wmv"])
@@ -865,6 +881,9 @@ mod linux_app {
 
     fn apply_active_mode(st: &mut LinuxState, tx: &Sender<DaemonMsg>) {
         stop_all(st);
+        if !st.config.service_enabled {
+            return;
+        }
         if let Some(ref shader_name) = st.config.active_shader {
             if let Ok((canvas_path, glsl_path)) = shader::prepare_linux_shader(shader_name) {
                 let mut slot = LinuxSlot {
@@ -950,6 +969,14 @@ mod linux_app {
                         break;
                     } else if head.eq_ignore_ascii_case("stop") {
                         stop_all(&mut st);
+                    } else if head.eq_ignore_ascii_case("service_off") {
+                        st.config.service_enabled = false;
+                        st.config.save();
+                        apply_active_mode(&mut st, &tx);
+                    } else if head.eq_ignore_ascii_case("service_on") {
+                        st.config.service_enabled = true;
+                        st.config.save();
+                        apply_active_mode(&mut st, &tx);
                     } else if head.eq_ignore_ascii_case("play_pause") {
                         for slot in &mut st.slots {
                             slot.player.toggle_pause();

@@ -362,6 +362,7 @@ impl DeskPresentApp {
     }
 
     fn commit_apply_wallpaper(&mut self, path: String) {
+        self.config.service_enabled = true;
         self.config.active_shader = None;
         if self.config.per_monitor {
             if let Some(mon) = self.monitors.get(self.selected_monitor) {
@@ -421,6 +422,7 @@ impl DeskPresentApp {
     }
 
     fn apply_shader(&mut self, name: &str) {
+        self.config.service_enabled = true;
         self.config.active_shader = Some(name.to_string());
         self.config.save();
         notify_daemon(WM_UI_RELOAD_CONFIG, 0);
@@ -854,6 +856,35 @@ impl eframe::App for DeskPresentApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let svc_on = self.config.service_enabled;
+                        let svc_btn = egui::Button::new(
+                            RichText::new(if svc_on { "Live: ON" } else { "Live: OFF" })
+                                .size(12.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(if svc_on {
+                            Color32::from_rgb(16, 185, 129)
+                        } else {
+                            Color32::from_rgb(100, 116, 139)
+                        })
+                        .min_size(Vec2::new(78.0, 28.0))
+                        .rounding(8.0);
+                        if ui
+                            .add(svc_btn)
+                            .on_hover_text("Turn Live Wallpaper Service ON / OFF (frees 100% GPU & RAM when OFF)")
+                            .clicked()
+                        {
+                            self.config.service_enabled = !svc_on;
+                            self.config.save();
+                            notify_daemon(WM_UI_RELOAD_CONFIG, 0);
+                            notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
+                            self.status_note = if self.config.service_enabled {
+                                "Live Wallpaper Service: ON".to_string()
+                            } else {
+                                "Live Wallpaper Service: OFF (Idle)".to_string()
+                            };
+                        }
                         if ui
                             .add(
                                 egui::Button::new(RichText::new("+ Folder").size(12.0).color(pal.text))
@@ -1014,6 +1045,9 @@ impl eframe::App for DeskPresentApp {
                 if changed {
                     self.config.save();
                     notify_daemon(WM_UI_RELOAD_CONFIG, 0);
+                    if svc_toggled {
+                        notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
+                    }
                 }
 
                 ui.add_space(10.0);
@@ -2350,6 +2384,12 @@ impl DeskPresentApp {
                 ui.add_space(12.0);
 
                 let mut changed = false;
+                let mut svc_toggled = false;
+                if toggle_row(ui, "Enable Live Wallpaper Service", &mut self.config.service_enabled, pal) {
+                    svc_toggled = true;
+                    changed = true;
+                }
+                ui.add_space(8.0);
                 if toggle_row(ui, "Dark Mode", &mut self.config.dark_mode, pal) {
                     apply_visuals(ctx, self.config.dark_mode);
                     changed = true;
@@ -2374,6 +2414,9 @@ impl DeskPresentApp {
                 if changed {
                     self.config.save();
                     notify_daemon(WM_UI_RELOAD_CONFIG, 0);
+                    if svc_toggled {
+                        notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
+                    }
                 }
 
                 ui.add_space(16.0);
