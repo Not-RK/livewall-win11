@@ -4,12 +4,12 @@ use crate::ffmpeg::{self, CompressEvent, VideoStats};
 use crate::online::{
     download_video_with_progress, ensure_online_thumb_async, fetch_curated_store,
     fetch_livelyapp_page, fetch_motionbgs_page, fetch_wallpaperwaves_page, get_online_thumb_path,
-    load_embedded_store, DownloadEvent, OnlineWallpaper,
+    load_embedded_store, probe_remote_size_async, DownloadEvent, OnlineWallpaper,
 };
 use crate::updater::{self, UpdateInfo, CURRENT_VERSION};
 use crate::youtube::{self, YoutubeMeta, DEFAULT_LOOP_LEN_SECS, MAX_DIRECT_DURATION_SECS};
 use eframe::egui::{self, Color32, ColorImage, RichText, Rounding, Stroke, TextureHandle, Vec2};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -123,7 +123,7 @@ fn load_app_icon() -> Option<egui::IconData> {
 
 pub fn run_ui() {
     let mut vp = egui::ViewportBuilder::default()
-        .with_title("FerroPane")
+        .with_title("DeskPresent")
         .with_inner_size([1060.0, 680.0])
         .with_min_inner_size([740.0, 520.0]);
     if let Some(icon) = load_app_icon() {
@@ -135,7 +135,7 @@ pub fn run_ui() {
     };
 
     let _ = eframe::run_native(
-        "FerroPane",
+        "DeskPresent",
         options,
         Box::new(|cc| Ok(Box::new(LiveWallApp::new(cc)))),
     );
@@ -218,6 +218,11 @@ struct LiveWallApp {
     grade_contrast: f32,
     grade_saturation: f32,
     selected_item: Option<String>,
+    selected_variants: HashMap<String, usize>,
+    remote_sizes: HashMap<String, String>,
+    size_requested: HashSet<String>,
+    size_tx: mpsc::Sender<(String, String)>,
+    size_rx: Receiver<(String, String)>,
     status_note: String,
 }
 
@@ -249,6 +254,7 @@ impl LiveWallApp {
             });
 
         let selected_item = config.wallpaper_path.clone().or_else(|| config.recent_wallpapers.first().cloned());
+        let (size_tx, size_rx) = mpsc::channel();
 
         Self {
             config,
@@ -284,6 +290,11 @@ impl LiveWallApp {
             grade_contrast: 1.0,
             grade_saturation: 1.0,
             selected_item,
+            selected_variants: HashMap::new(),
+            remote_sizes: HashMap::new(),
+            size_requested: HashSet::new(),
+            size_tx,
+            size_rx,
             status_note: "DXGI · Media Foundation".to_string(),
         }
     }
@@ -630,6 +641,9 @@ impl eframe::App for LiveWallApp {
                 }
             }
         }
+        while let Ok((u, sz)) = self.size_rx.try_recv() {
+            self.remote_sizes.insert(u, sz);
+        }
         if let Some(ref rx) = self.online_rx {
             if let Ok(ev) = rx.try_recv() {
                 self.online_busy = false;
@@ -727,7 +741,7 @@ impl eframe::App for LiveWallApp {
                         ui.add(egui::Image::new(ic).fit_to_exact_size(Vec2::new(22.0, 22.0)).rounding(5.0));
                         ui.add_space(4.0);
                     }
-                    ui.label(RichText::new("FerroPane").size(17.5).strong().color(pal.text));
+                    ui.label(RichText::new("DeskPresent").size(17.5).strong().color(pal.text));
                     ui.add_space(10.0);
 
                     for (t, lbl) in [
@@ -1763,6 +1777,29 @@ impl LiveWallApp {
                         } else {
                             item.title.clone()
                         };
+                        let sel_idx = *self.selected_variants.get(&item.id).unwrap_or(&0);
+                        let (chosen_label, chosen_url) = if let Some(v) = item.variants.get(sel_idx) {
+                            (v.label.as_str(), v.url.clone())
+                        } else {
+                            let lbl = if item.mp4_url.contains("3840") || item.mp4_url.contains("2160") {
+                                "4K"
+                            } else if item.mp4_url.contains("1920x1080") {
+                                "1080p"
+                            } else {
+                                "HD"
+                            };
+                            (lbl, item.mp4_url.clone())
+                        };
+                        if !self.size_requested.contains(&chosen_url) {
+                            self.size_requested.insert(chosen_url.clone());
+                            probe_remote_size_async(chosen_url.clone(), self.size_tx.clone());
+                        }
+                        let size_str = self
+                            .remote_sizes
+                            .get(&chosen_url)
+                            .map(|s| s.as_str())
+                            .unwrap_or("...");
+
                         egui::Frame::none()
                             .fill(pal.card_bg)
                             .stroke(Stroke::new(1.0, if is_dl { pal.accent } else { pal.border }))
@@ -1779,7 +1816,33 @@ impl LiveWallApp {
                                 }
                                 ui.add_space(6.0);
                                 ui.label(RichText::new(short_title).size(13.0).strong().color(pal.text));
-                                ui.label(RichText::new(&item.category).size(10.5).color(pal.accent));
+                                ui.label(
+                                    RichText::new(format!("{} · {} · {}", item.category, chosen_label, size_str))
+                                        .size(10.5)
+                                        .color(pal.accent),
+                                );
+                                if item.variants.len() > 1 {
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (vi, v) in item.variants.iter().enumerate() {
+                                            let active = vi == sel_idx;
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(&v.label)
+                                                            .size(10.5)
+                                                            .color(if active { Color32::WHITE } else { pal.text }),
+                                                    )
+                                                    .fill(if active { Color32::from_rgb(56, 189, 248) } else { pal.pill_bg })
+                                                    .rounding(6.0),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.selected_variants.insert(item.id.clone(), vi);
+                                            }
+                                        }
+                                    });
+                                }
                                 ui.add_space(6.0);
                                 if is_dl {
                                     ui.label(RichText::new("Downloading...").size(12.0).strong().color(pal.accent));
@@ -1787,10 +1850,10 @@ impl LiveWallApp {
                                     ui.horizontal(|ui| {
                                         let hw = ((w - 8.0) / 2.0).max(48.0);
                                         if ui.add_enabled(!self.online_busy, egui::Button::new("Download").fill(pal.pill_bg).min_size(Vec2::new(hw, 28.0)).rounding(10.0)).clicked() {
-                                            dl_req = Some((item.mp4_url.clone(), item.id.clone(), false));
+                                            dl_req = Some((chosen_url.clone(), item.id.clone(), false));
                                         }
                                         if ui.add_enabled(!self.online_busy, egui::Button::new(RichText::new("Apply").color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(hw, 28.0)).rounding(10.0)).clicked() {
-                                            dl_req = Some((item.mp4_url.clone(), item.id.clone(), true));
+                                            dl_req = Some((chosen_url.clone(), item.id.clone(), true));
                                         }
                                     });
                                 }

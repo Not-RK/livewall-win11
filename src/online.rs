@@ -29,6 +29,12 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
+#[derive(Debug, Clone)]
+pub struct QualityVariant {
+    pub label: String,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct OnlineWallpaper {
     pub id: String,
@@ -39,6 +45,8 @@ pub struct OnlineWallpaper {
     pub thumb_url: String,
     #[serde(alias = "video_url")]
     pub mp4_url: String,
+    #[serde(skip)]
+    pub variants: Vec<QualityVariant>,
 }
 
 fn normalize_repo_url(url: &str) -> String {
@@ -127,13 +135,18 @@ pub fn fetch_motionbgs_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
 
         let thumb_url = format!("https://motionbgs.com{marker}{rel}.jpg");
         let mp4_url = format!("https://motionbgs.com/media/{id_str}/{slug}.1920x1080.mp4");
+        let mp4_4k = format!("https://motionbgs.com/media/{id_str}/{slug}.3840x2160.mp4");
 
         items.push(OnlineWallpaper {
             id: format!("mbg_{id_str}"),
             title,
-            category: "MotionBGs · 1080p".to_string(),
+            category: "MotionBGs".to_string(),
             thumb_url,
-            mp4_url,
+            mp4_url: mp4_url.clone(),
+            variants: vec![
+                QualityVariant { label: "1080p".to_string(), url: mp4_url },
+                QualityVariant { label: "4K".to_string(), url: mp4_4k },
+            ],
         });
 
         if items.len() >= 30 {
@@ -204,6 +217,7 @@ pub fn fetch_wallpaperwaves_page(query: &str, page: u32) -> Result<Vec<OnlineWal
             category: "WallpaperWaves".to_string(),
             thumb_url,
             mp4_url,
+            variants: Vec::new(),
         });
 
         if items.len() >= 24 {
@@ -260,6 +274,7 @@ pub fn fetch_livelyapp_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
             .join(" ");
 
         let mp4_url = format!("{marker}{slug}/download.mp4");
+        let hd_url = format!("{marker}{slug}/hd.mp4");
         let thumb_url = format!("https://cdn.livelywallpaper.app/images/wallpapers/library/{slug}-640.webp");
 
         items.push(OnlineWallpaper {
@@ -267,7 +282,11 @@ pub fn fetch_livelyapp_page(query: &str, page: u32) -> Result<Vec<OnlineWallpape
             title,
             category: "LivelyApp".to_string(),
             thumb_url,
-            mp4_url,
+            mp4_url: mp4_url.clone(),
+            variants: vec![
+                QualityVariant { label: "4K/Full".to_string(), url: mp4_url },
+                QualityVariant { label: "HD".to_string(), url: hd_url },
+            ],
         });
 
         if items.len() >= 24 {
@@ -352,6 +371,15 @@ pub fn download_video_with_progress(
                             return;
                         }
                     }
+                } else if let Some(base) = url.strip_suffix(".3840x2160.mp4") {
+                    let hd = format!("{base}.1920x1080.mp4");
+                    match agent().get(&hd).call() {
+                        Ok(r2) => r2,
+                        Err(e2) => {
+                            let _ = tx.send(DownloadEvent::Done(Err(format!("Download failed: {e2}"))));
+                            return;
+                        }
+                    }
                 } else {
                     let _ = tx.send(DownloadEvent::Done(Err(format!("Download failed: {e}"))));
                     return;
@@ -408,6 +436,22 @@ pub fn download_video_with_progress(
         } else {
             let _ = std::fs::remove_file(&tmp);
             let _ = tx.send(DownloadEvent::Done(Err("Failed to save file".to_string())));
+        }
+    });
+}
+
+pub fn probe_remote_size_async(url: String, tx: mpsc::Sender<(String, String)>) {
+    if url.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Ok(resp) = agent().head(&url).call() {
+            if let Some(len_str) = resp.header("Content-Length") {
+                if let Ok(bytes) = len_str.parse::<u64>() {
+                    let mb = bytes as f64 / (1024.0 * 1024.0);
+                    let _ = tx.send((url, format!("{mb:.1} MB")));
+                }
+            }
         }
     });
 }

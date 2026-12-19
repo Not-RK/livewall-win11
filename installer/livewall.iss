@@ -1,10 +1,10 @@
 [Setup]
 AppId={{8E4C9A12-3F7B-4C8A-9D1E-5B6A2E1F4C90}
-AppName=FerroPane
-AppVersion=0.6.2
+AppName=DeskPresent
+AppVersion=0.6.3
 AppPublisher=Not-RK
 DefaultDirName={localappdata}\LiveWall
-DefaultGroupName=FerroPane
+DefaultGroupName=DeskPresent
 OutputDir=..\dist
 OutputBaseFilename=LiveWall-Setup
 SetupIconFile=..\assets\icon.ico
@@ -25,12 +25,12 @@ Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription:
 Source: "..\target\release\livewall.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\FerroPane"; Filename: "{app}\livewall.exe"
-Name: "{group}\Uninstall FerroPane"; Filename: "{uninstallexe}"
-Name: "{userdesktop}\FerroPane"; Filename: "{app}\livewall.exe"; Tasks: desktopicon
+Name: "{group}\DeskPresent"; Filename: "{app}\livewall.exe"
+Name: "{group}\Uninstall DeskPresent"; Filename: "{uninstallexe}"
+Name: "{userdesktop}\DeskPresent"; Filename: "{app}\livewall.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\livewall.exe"; Description: "Launch FerroPane"; Flags: nowait postinstall
+Filename: "{app}\livewall.exe"; Description: "Launch DeskPresent"; Flags: nowait postinstall
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

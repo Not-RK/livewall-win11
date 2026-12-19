@@ -353,7 +353,7 @@ unsafe fn add_tray_icon(hwnd: HWND) {
         hIcon: tray_icon,
         ..Default::default()
     };
-    let tip: Vec<u16> = "FerroPane - Click to Open Dashboard\0"
+    let tip: Vec<u16> = "DeskPresent - Click to Open Dashboard\0"
         .encode_utf16()
         .collect();
     let len = tip.len().min(nid.szTip.len());
@@ -588,7 +588,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         }
     });
 
-    let _ = AppendMenuW(hmenu, MF_STRING, IDM_OPEN_UI, w!("Open FerroPane Dashboard"));
+    let _ = AppendMenuW(hmenu, MF_STRING, IDM_OPEN_UI, w!("Open DeskPresent Dashboard"));
     let _ = AppendMenuW(hmenu, MF_STRING, IDM_SELECT, w!("Select Wallpaper..."));
     let _ = AppendMenuW(hmenu, MF_STRING, IDM_PLAY_PAUSE, w!("Play / Pause"));
     let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
