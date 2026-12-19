@@ -830,14 +830,19 @@ impl eframe::App for LiveWallApp {
                 )
                 .show(ctx, |ui| {
                 ui.label(RichText::new("Properties").size(14.5).strong().color(pal.text));
-                ui.add_space(8.0);
+                ui.add_space(6.0);
 
                 let preview_path = self
                     .selected_item
                     .clone()
                     .or_else(|| self.config.wallpaper_path.clone());
+                let scroll_h = (ui.available_height() - 108.0).max(120.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("we_props_scroll")
+                    .max_height(scroll_h)
+                    .show(ui, |ui| {
                 let pw = ui.available_width();
-                let ph = (pw * 9.0 / 16.0).max(120.0);
+                let ph = (pw * 9.0 / 16.0).max(115.0);
 
                 if let Some(ref p) = preview_path {
                     if let Some(tex) = self.get_or_load_thumb(ctx, p) {
@@ -1005,36 +1010,40 @@ impl eframe::App for LiveWallApp {
                         self.grade_saturation = 1.0;
                     }
                 });
+                ui.add_space(6.0);
+                }); // end ScrollArea
 
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(&self.status_note).size(11.0).color(pal.subtext));
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                if let Some(p) = preview_path.clone() {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Apply Wallpaper").size(13.0).strong().color(Color32::WHITE))
+                                .fill(pal.accent)
+                                .min_size(Vec2::new(ui.available_width(), 34.0))
+                                .rounding(10.0),
+                        )
+                        .clicked()
+                    {
+                        self.apply_wallpaper(p);
+                    }
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new("|<").min_size(Vec2::new(34.0, 30.0)).rounding(8.0).fill(pal.pill_bg)).clicked() {
-                            self.step_wallpaper(-1);
-                        }
-                        if ui.add(egui::Button::new("Play / Pause").min_size(Vec2::new(112.0, 30.0)).rounding(8.0).fill(pal.pill_bg)).clicked() {
-                            notify_daemon(WM_UI_PLAY_PAUSE, 0);
-                        }
-                        if ui.add(egui::Button::new(">|").min_size(Vec2::new(34.0, 30.0)).rounding(8.0).fill(pal.pill_bg)).clicked() {
-                            self.step_wallpaper(1);
-                        }
-                    });
-                    ui.add_space(8.0);
-                    if let Some(p) = preview_path.clone() {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("Apply Wallpaper").size(13.0).strong().color(Color32::WHITE))
-                                    .fill(pal.accent)
-                                    .min_size(Vec2::new(ui.available_width(), 36.0))
-                                    .rounding(10.0),
-                            )
-                            .clicked()
-                        {
-                            self.apply_wallpaper(p);
-                        }
+                }
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new("|<").min_size(Vec2::new(36.0, 28.0)).rounding(8.0).fill(pal.pill_bg)).clicked() {
+                        self.step_wallpaper(-1);
+                    }
+                    let mid_w = (ui.available_width() - 44.0).max(90.0);
+                    if ui.add(egui::Button::new("Play / Pause").min_size(Vec2::new(mid_w, 28.0)).rounding(8.0).fill(pal.pill_bg)).clicked() {
+                        notify_daemon(WM_UI_PLAY_PAUSE, 0);
+                    }
+                    if ui.add(egui::Button::new(">|").min_size(Vec2::new(36.0, 28.0)).rounding(8.0).fill(pal.pill_bg)).clicked() {
+                        self.step_wallpaper(1);
                     }
                 });
+                ui.add_space(4.0);
+                ui.label(RichText::new(&self.status_note).size(10.5).color(pal.subtext));
             });
         }
 
@@ -2004,7 +2013,12 @@ impl LiveWallApp {
                 }
             });
 
-        if let Some(ref active_src) = self.config.wallpaper_path.clone() {
+        if let Some(ref active_src) = self
+            .config
+            .wallpaper_path
+            .clone()
+            .filter(|p| youtube::is_ytdlp_url(p))
+        {
             ui.add_space(12.0);
             let (cur, dur, paused) = read_playback_state();
             egui::Frame::none()

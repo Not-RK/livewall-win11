@@ -167,7 +167,7 @@ impl NativeMediaPlayer {
                 let dur = engine.GetDuration();
                 if dur.is_finite() && dur > 0.5 {
                     let cur = engine.GetCurrentTime();
-                    if cur.is_finite() && cur >= dur - 0.18 {
+                    if cur.is_finite() && cur >= dur - 0.07 {
                         let _ = engine.SetCurrentTime(0.0);
                     }
                 }

@@ -321,7 +321,7 @@ fn main() {
 
         add_tray_icon(tray_hwnd);
         SetTimer(tray_hwnd, TIMER_AUTOPAUSE, 750, None);
-        SetTimer(tray_hwnd, TIMER_LOOP, 150, None);
+        SetTimer(tray_hwnd, TIMER_LOOP, 50, None);
         open_ui_window();
 
         let mut msg = MSG::default();
@@ -529,10 +529,12 @@ unsafe extern "system" fn tray_wnd_proc(
             STATE.with(|s| {
                 if let Some(ref mut st) = *s.borrow_mut() {
                     if let Some(slot) = st.slots.first() {
-                        let (cur, dur, paused) = slot.player.get_position();
-                        let state_path = config::app_data_dir().join("playback_state.json");
-                        let json = format!("{{\"cur\":{cur:.2},\"dur\":{dur:.2},\"paused\":{paused}}}");
-                        let _ = std::fs::write(state_path, json);
+                        if slot.source_path.as_deref().map(youtube::is_ytdlp_url).unwrap_or(false) {
+                            let (cur, dur, paused) = slot.player.get_position();
+                            let state_path = config::app_data_dir().join("playback_state.json");
+                            let json = format!("{{\"cur\":{cur:.2},\"dur\":{dur:.2},\"paused\":{paused}}}");
+                            let _ = std::fs::write(state_path, json);
+                        }
                     }
                     let first_hwnd = st.slots.first().map(|s| s.hwnd).unwrap_or_default();
                     let should_pause = autopause::should_auto_pause(
