@@ -404,6 +404,8 @@ mod imp {
                     } else {
                         self.monitor_name.as_str()
                     };
+                    // Clear static swaybg layer so mpvpaper is visible on Hyprland/Sway/Omarchy.
+                    let _ = Command::new("pkill").args(["-x", "swaybg"]).status();
                     if let Ok(ch) = Command::new(&mpvpaper_bin)
                         .args(["-p", "-a", "FULL", "-o", &opts_str, target, video_path])
                         .stdin(Stdio::null())

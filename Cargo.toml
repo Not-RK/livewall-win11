@@ -1,6 +1,6 @@
 [package]
 name = "deskpresent"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 description = "Lightweight Windows 11 & Linux Live Video Wallpaper"
 

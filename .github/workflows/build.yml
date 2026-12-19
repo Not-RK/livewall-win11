@@ -80,6 +80,7 @@ jobs:
             assets/icon.png
             build.rs
             Cargo.toml
+            installer/linux
             src
             store/store.json
 
@@ -102,8 +103,11 @@ jobs:
           mkdir -p dist/deskpresent-linux
           cp target/release/DeskPresent dist/deskpresent-linux/DeskPresent
           cp assets/icon.png dist/deskpresent-linux/icon.png
-          chmod +x dist/deskpresent-linux/DeskPresent
-          tar -czf dist/DeskPresent-Linux-x86_64.tar.gz -C dist/deskpresent-linux DeskPresent icon.png
+          cp installer/linux/install.sh dist/deskpresent-linux/install.sh
+          cp installer/linux/uninstall.sh dist/deskpresent-linux/uninstall.sh
+          sed -i 's/\r$//' dist/deskpresent-linux/install.sh dist/deskpresent-linux/uninstall.sh
+          chmod +x dist/deskpresent-linux/DeskPresent dist/deskpresent-linux/install.sh dist/deskpresent-linux/uninstall.sh
+          tar -czf dist/DeskPresent-Linux-x86_64.tar.gz -C dist/deskpresent-linux DeskPresent icon.png install.sh uninstall.sh
 
       - name: Upload Linux Archive
         uses: actions/upload-artifact@v4

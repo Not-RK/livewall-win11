@@ -376,7 +376,19 @@ impl DeskPresentApp {
         self.config.save();
         notify_daemon(WM_UI_RELOAD_CONFIG, 0);
         notify_daemon(WM_UI_APPLY_WALLPAPER, 0);
-        self.status_note = "Media Foundation · iGPU".to_string();
+        self.status_note = if crate::mpv::find_mpv().is_some() {
+            if cfg!(windows) {
+                "mpv · d3d11va · 0ms Loop".to_string()
+            } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                "mpvpaper · Wayland · 0ms Loop".to_string()
+            } else {
+                "mpv · X11 · 0ms Loop".to_string()
+            }
+        } else if cfg!(windows) {
+            "Media Foundation · iGPU".to_string()
+        } else {
+            "Install mpvpaper / mpv".to_string()
+        };
     }
 
     fn step_wallpaper(&mut self, delta: isize) {
@@ -932,7 +944,11 @@ impl eframe::App for DeskPresentApp {
                         && self.config.wallpaper_path.as_deref() == Some(p.as_str());
                     ui.label(
                         RichText::new(if is_active {
-                            "ACTIVE · DXGI · Smooth Loop"
+                            if crate::mpv::find_mpv().is_some() {
+                                "ACTIVE · mpv · 0ms Loop"
+                            } else {
+                                "ACTIVE · DXGI · Smooth Loop"
+                            }
                         } else if youtube::is_ytdlp_url(p) {
                             "STREAM · 0 MB Disk"
                         } else {

@@ -119,6 +119,8 @@ fn enqueue_thumb_job(source: String, dest: PathBuf) {
                         &src,
                         "-vframes",
                         "1",
+                        "-update",
+                        "1",
                         "-vf",
                         "scale=240:135:force_original_aspect_ratio=increase,crop=240:135",
                         "-q:v",
