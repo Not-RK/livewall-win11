@@ -517,8 +517,8 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_TIMER if wparam.0 == TIMER_LOOP => {
             STATE.with(|s| {
-                if let Some(ref st) = *s.borrow() {
-                    for slot in &st.slots {
+                if let Some(ref mut st) = *s.borrow_mut() {
+                    for slot in &mut st.slots {
                         slot.player.tick_loop();
                     }
                 }
